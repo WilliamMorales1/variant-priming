@@ -8,18 +8,91 @@
 \usepackage{enumitem}
 \usepackage{tipa}
 \setlist{nosep}
+\sloppy
 
-\title{Calculations in \texttt{analyse\_priming.py}}
+\title{Calculations: vowel movement, liaison detection, site projection}
 \date{}
 
 \begin{document}
 \maketitle
 
 \section*{Overview}
-Each sentence $s$ has two model talker recordings, $T^A_s$ and $T^B_s$, which differ in one or more nonfinal mid vowels (sites $V_k$). A participant hears one version $h \in \{A,B\}$ and repeats it, giving recording $S$. For each site the script asks whether the participant's vowel is closer to the model talker's vowel in version $h$ or in version $o$ (the other one).
+Each sentence $s$ has two model talker recordings, v1 and v2, which differ in one or more vowels or liaisons. A participant reads the sentence (\emph{before}), hears one version $h$, and reads it again (\emph{after}). Priming is measured as movement of the participant's $F_1$ and $F_2$ toward the heard model token, for every vowel token, grouped by lexical phoneme. No claim is made about which phoneme category a produced vowel belongs to. Liaison stays a categorical junction measure, scored by an automatic detector.
 
-\section{Locating the sites in the participant recording}
+Main analysis: \texttt{analyse\_vowels.py} (Sections~\ref{sec:tokens}--\ref{sec:stats}). Liaison: \texttt{liaison/} (Section~\ref{sec:liaison}). \texttt{analyse\_priming.py} gives the DTW alignment used by the liaison cost and a continuous position on the model contrast for hand-marked sites (Section~\ref{sec:sites}).
 
+\section{Vowel tokens and lexical labels}\label{sec:tokens}
+
+Model talker and participant recordings are aligned with the Montreal Forced Aligner (\texttt{french\_mfa}). Every vowel interval in the \texttt{phones} tier is a token. Its label \texttt{phoneme\_lexical} is the lexical vowel from French Wiktionary (\texttt{labeler/lexicon.tsv}, first listed pronunciation), not the MFA phone and not a listener's judgement. Elided clitics (\textit{d'}, \textit{l'}) are looked up separately. If a word's lexical and MFA vowel counts differ, the two sequences are aligned (\texttt{difflib}); matched runs of equal length are labeled, the rest stay unlabeled, and every mismatch goes to \texttt{lexicon\_mismatch.csv}. Words with two or more Wiktionary pronunciations are flagged \texttt{lexical\_variable}. Participant and model tokens are paired by sentence, word index and vowel index within the word.
+
+\section{Formant measurement}\label{sec:formants}
+
+The model audio rolls off near 3\,kHz ($-33$\,dB at 3000\,Hz), so $F_2$ of front vowels sits at the band edge. Methods were scored on a synthetic corpus (piper TTS, 3 voices, 36 files, 762 vowel tokens): $F_1$/$F_2$ measured on full-band audio is the reference, and each method runs on the same audio low-passed to the model band (\texttt{results/f2\_methods/SUMMARY.md}). A method passes if its synthetic median $|\Delta F_2| \le 150$\,Hz and the real model tokens keep the $F_2$ order $i > e > \varepsilon > a > \text{\textipa{O}} > o > u$, $y < i$, for both model talkers.
+
+\begin{center}\small
+\begin{tabular}{llrrl}
+\toprule
+audio & method & median $|\Delta F_1|$ & median $|\Delta F_2|$ & real $F_2$ order \\
+\midrule
+AudioSR (chosen) & FastTrack-style, 3 formants & 9 & 18 & ok / ok \\
+demucs denoise & FastTrack-style, 3.5 formants & 10 & 20 & ok / ok \\
+original & FastTrack-style, 3.5 formants & 15 & 23 & ok / ok \\
+DeepFilterNet & FastTrack-style, 3.5 formants & 18 & 24 & $i<e$ / ok \\
+afftdn denoise & FastTrack-style, 2.5 formants & 34 & 72 & ok / ok \\
+original & FormantsTracker (pretrained) & 57 & 51 & ok / $i<e$ \\
+original & DeepFormants (pretrained) & 48 & 88 & 3 failures each \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Chosen pipeline, both talkers: AudioSR bandwidth extension (\texttt{speech} model, seed 42, 50 DDIM steps, guidance 3.5; rerun correlation $r > 0.9999$), then Praat Burg with 3 formants, 25\,ms window, 5\,ms step, at every ceiling from 2600 to 5500\,Hz in 100\,Hz steps. Per token, the ceiling is the one whose $F_1$ and $F_2$ tracks over 10--90\% of the interval are best fitted by a cubic (smallest summed mean absolute residual), after Barreda (2021). $F_1$, $F_2$ = median over the central half, $[a + \tfrac{d}{4},\ b - \tfrac{d}{4}]$, $d = b - a$. The participant audio (24\,kHz, full band) is first passed through the same band edge as the model (8\,kHz round trip, 2950\,Hz Hann low-pass, \texttt{f2/edge.py}) so both sides go through identical processing. Gross errors ($>300$\,Hz) on the synthetic corpus: 4.8\% of oral, 16.7\% of nasal tokens.
+
+\section{Normalization}\label{sec:norm}
+
+Each participant is Lobanov-normalized with a centre and spread computed from the \emph{before} tokens only, then applied to before and after:
+\[
+z_k = \frac{F_k - \mu_k^{\text{before}}}{\sigma_k^{\text{before}}}, \qquad k \in \{1,2\}.
+\]
+Every vowel is tested, so normalizing on all tokens would let priming move the normalization pool itself. The model talker is normalized over its own v1 and v2 tokens. Raw Hz is the robustness check: before and after come from the same speaker, so Hz differences need no speaker normalization. The per-token ceiling (Section~\ref{sec:formants}) removes the old reference-vowel ceiling search.
+
+\section{Movement}\label{sec:move}
+
+Let $\mathbf P_b$, $\mathbf P_a$ be a token's participant $(z_1, z_2)$ before and after, and $\mathbf T_h$, $\mathbf T_o$ the heard and other model tokens of the same vowel.
+
+\paragraph{Convergence.} For each dimension and in the plane,
+\[
+m = \lVert \mathbf P_b - \mathbf T_h \rVert - \lVert \mathbf P_a - \mathbf T_h \rVert,
+\]
+written \texttt{move\_F1}, \texttt{move\_F2} (absolute differences) and \texttt{move\_2d} (Euclidean). $m > 0$: the token moved toward the heard model token. It applies whether or not v1 and v2 differ at that token.
+
+\paragraph{Projection.} Where the model versions differ,
+\[
+g = \lVert \mathbf T_h - \mathbf T_o \rVert, \qquad
+\texttt{proj\_v1v2} = \frac{(\mathbf P_a - \mathbf P_b)\cdot(\mathbf T_h - \mathbf T_o)}{g},
+\]
+the after-minus-before change along the direction from the other to the heard token, in $z$. It is reported only where $g \ge 0.5$\,z, below which the direction is mostly measurement noise. It is a direction of change, not a category decision.
+
+\section{Statistics}\label{sec:stats}
+
+For each measure, tokens are grouped by \texttt{phoneme\_lexical}, then pooled. Reported: $n$, mean, number of tokens $> 0$, and a two-sided sign-flip permutation $p$: under the null hypothesis movement is symmetric around 0, so each token's sign is flipped at random,
+\[
+p = \frac{\#\{\,|\overline{\epsilon x}| \ge |\bar x|\,\}}{N}, \qquad \epsilon_i \in \{-1,+1\},
+\]
+over $N = 20\,000$ random sign patterns ($2^n$ exact patterns when $n \le 16$, as for the 14 liaison junctions). Robustness subsets: both phases $\ge 50$\,ms; words without \texttt{lexical\_variable}; tokens with $g \ge 0.5$\,z. With one participant there is no mixed model. With more participants the plan is a linear mixed model on $m$ with participant and word random intercepts.
+
+\section{Liaison}\label{sec:liaison}
+
+\paragraph{D1, forced-alignment choice.} Each junction gets two pronunciations in the MFA dictionary, with and without the liaison consonant (/z t n p/, as word-1 coda or word-2 onset). MFA realigns the file and the variant it picks is \texttt{d1\_detected}. On the model talker (v1 = no liaison, v2 = liaison): 18/28 correct, v2 hits 9/14, v1 false alarms 5/14.
+
+\paragraph{D2, phone recogniser.} \texttt{facebook/wav2vec2-xlsr-53-espeak-cv-ft} gives CTC phone posteriors every 20\,ms. The junction window runs from the midpoint of word 1's last vowel to the midpoint of word 2's first vowel, taken from the D1 alignment, so it holds the consonant whichever word it was attached to. \texttt{d2\_detected} = 1 if the greedy CTC path in the window contains the liaison consonant (/t/ also as espeak \texttt{ts}). No parameter is fitted. On the model talker: 24/28 correct, v2 hits 10/14, v1 false alarms 0/14; AUC of the maximum consonant posterior 0.91. Of the 4 misses, one is an MFA window placed after the consonant; in the other 3 no consonant is decoded near the junction.
+
+\paragraph{D4, DTW cost.} At the projected junction segment, MFCC DTW cost to v1 minus cost to v2 (Section~\ref{sec:sites}); $> 0$ = nearer v2. It cannot be validated on the model talker, whose recordings are its own references.
+
+D2 is the most accurate on the model talker, so \texttt{liaison\_detected} = D2. D1 and D4 are kept as cross-checks. Before vs after is tested by an exact sign-flip test on the per-junction change.
+
+\section{Site projection and contrast position (\texttt{analyse\_priming.py})}\label{sec:sites}
+
+\subsection*{Locating the sites in the participant recording}
 \paragraph{Features.} Praat computes 12 MFCCs ($c_1\ldots c_{12}$; $c_0$ is dropped) with a 15\,ms window every 10\,ms. Their deltas (\texttt{numpy.gradient} over time) are appended, giving a 24-dimensional vector $\mathbf{x}_t$ for each frame.
 
 \paragraph{Silence trimming.} A frame counts as speech if its Praat intensity $I_t$ satisfies $I_t > \max_t I_t - 35\,\mathrm{dB}$. The span from the first to the last speech frame is kept, widened by 50\,ms on each side so that a quiet onset (a voiceless fricative, a released stop) is not clipped. Inside the span, any run of non-speech frames of 250\,ms or more is removed, apart from 50\,ms at each edge, so hesitation pauses do not have to be absorbed by the warping. Only the kept frames are aligned.
@@ -42,125 +115,51 @@ $D(i,j)$ is only computed inside a Sakoe--Chiba band around the diagonal, of hal
 \]
 An earlier version projected from the heard version only. The interval then fell where the participant's audio looked most like the heard recording, so even participants who never imitated were measured as closer to the heard version (Section~\ref{sec:valid}). Averaging both projections makes the two versions play the same role. The intervals go to \texttt{.auto.TextGrid} for manual checking; a hand-corrected \texttt{.TextGrid} replaces them. A file whose $\bar c$ (the mean over both alignments) exceeds the corpus median by more than $4\times1.4826\,\mathrm{MAD}$ is flagged (\texttt{check\_alignment}): this usually means a restart, a long hesitation or a misplaced projection.
 
-\section{Measuring the vowels}
 
-\paragraph{WavLM features.} Vowels are compared in hidden layer 24 of WavLM-large, a self-supervised speech model (\texttt{microsoft/wavlm-large}): one 20\,ms frame $\mathbf{h}_t$ per step. Each recording gets the same per-utterance mean/variance normalization as the MFCCs, then $\hat{\mathbf{h}}_t = \tilde{\mathbf{h}}_t/\lVert\tilde{\mathbf{h}}_t\rVert$ (cosine geometry). The frames inside each vowel interval $I$ are mean-pooled, $\bar{\mathbf{h}} = \frac{1}{|I|}\sum_{t\in I}\hat{\mathbf{h}}_t$. Alignment stays on MFCCs, because the 20\,ms hop placed boundaries less precisely.
+\subsection*{Placing a site on the model contrast}
 
-\paragraph{Formants (\texttt{-{}-metric formant}).} Praat's Burg method finds 5 formants below a ceiling $C$, with a 25\,ms window. $F_1$ and $F_2$ are averaged over the central 50\% of the interval, $[a + \tfrac{d}{4},\ b - \tfrac{d}{4}]$ with $d=b-a$, to avoid the steepest transitions.
+\paragraph{WavLM features (\texttt{-{}-metric vector}).} Vowels are compared in hidden layer 24 of WavLM-large, a self-supervised speech model (\texttt{microsoft/wavlm-large}): one 20\,ms frame $\mathbf{h}_t$ per step. Each recording gets the same per-utterance mean/variance normalization as the MFCCs, then $\hat{\mathbf{h}}_t = \tilde{\mathbf{h}}_t/\lVert\tilde{\mathbf{h}}_t\rVert$ (cosine geometry). The frames inside each vowel interval $I$ are mean-pooled, $\bar{\mathbf{h}} = \frac{1}{|I|}\sum_{t\in I}\hat{\mathbf{h}}_t$. Alignment stays on MFCCs, because the 20\,ms hop placed boundaries less precisely.
 
-\paragraph{Consonant context.} Neighbouring consonants shift vowel formants: a uvular \textipa{/K/} lowers $F_2$ and raises $F_1$ near it, \textipa{/z j/} raise $F_2$, labials lower all formants. In this design every comparison is between the same word said by the model talker and by the participant, so those shifts are shared and cancel, as long as the two are measured the same way and normalized over the same words. The script keeps both conditions:
-\begin{itemize}[leftmargin=*]
-\item \emph{Same window.} Model talker and participant are both measured over the central half of the site. Measuring each token over its own steadiest half (the half whose log $F_1$/$F_2$ vary least) was tried and scored worse (44 vs.\ 52/80, before the change below): at \texttt{S03 V2} (\textipa{[KO]}/\textipa{[Ko]} before \textipa{[zj]}) it fell from 6/8 to 1--3/8, because the steadiest half lay in different parts of the vowel for different speakers. A median over 2.5\,ms frames also scored worse.
-\item \emph{Same reference words} (below): the ceiling search and the normalization compare each participant reference vowel with the model talker's in the same word.
-\end{itemize}
-Pooled quantities still mix contexts: the contrast direction $\mathbf u_{ab}$, its size $\Delta_{ab}$ and spread $\nu_{ab}$. They set the scale of \texttt{position} and the \texttt{uncertain} band, not the decision, which uses the site's own model talker midpoint.
-
-$R$ sites are reference vowels (\textipa{[i a u]}) that are the same in both versions. Every sentence must have at least 2 (2--3 recommended, covering \textipa{[a i u]} across the corpus). A reference token is \emph{implausible} if its formants are impossible for its label ($[i]$: $F_1 \le 700$, $F_2 \ge 1500$; $[a]$: $450 \le F_1 \le 1200$, $900 \le F_2 \le 2300$; $[u]$: $F_1 \le 550$, $F_2 \le 1600$\,Hz), which usually means a misplaced interval or a tracking error; such tokens are dropped.
-
-\paragraph{Ceiling per speaker.} Unless \texttt{speakers.csv} fixes it, $C$ is chosen per speaker from 4500 to 6500\,Hz in 250\,Hz steps, after Escudero et al.\ (2009): the best ceiling makes each reference vowel's tokens most consistent. For a participant, each token is first compared with the model talker's token of the same word, $\log\mathbf F_r - \log\mathbf F^T_{k(r)}$ (the model talker's mean over both versions, at the model talker's ceiling, chosen first). Consonant effects then cancel, and a spread between \textipa{[Ka]} and \textipa{[la]} no longer counts against a ceiling. With $\ell$ a reference label, $R_\ell$ its plausible tokens, $\mathbf v_r$ the log formants (minus the model talker's for a participant) and $N$ all the speaker's reference tokens,
-\[
-\begin{gathered}
-Q(C) = \sum_\ell \sum_{r\in R_\ell} \bigl\lVert \mathbf{v}_r(C) - \overline{\mathbf{v}}_\ell(C) \bigr\rVert^2, \\
-C^* = \arg\min_C \frac{1}{N}\bigl(Q(C) + \#\{\text{implausible tokens at } C\}\bigr).
-\end{gathered}
-\]
-Log formants make the spread independent of the voice's range, and counting implausible tokens stops a ceiling from scoring well by losing tokens.
-
-\paragraph{Normalization from reference vowels.} Each speaker $p$ is Lobanov-normalized with a centre and spread computed from plausible $R$ tokens only. Let $K_p$ be the reference sites that participant $p$ and the model talker both kept. The participant's statistics and a model talker's statistics \emph{for this participant} are both computed over $K_p$, with each label weighted equally and each site equally within its label ($w_r = 1/(|K_{p,\ell}|\,n_{k(r)})$, $n_k$ the speaker's tokens at site $k$):
-\[
-\boldsymbol{\mu}_p = \frac{\sum_r w_r \mathbf{F}_r}{\sum_r w_r}, \qquad
-\boldsymbol{\sigma}_p^2 = \frac{\sum_r w_r (\mathbf{F}_r - \boldsymbol{\mu}_p)^2}{\sum_r w_r}, \qquad
-\mathbf{z} = \frac{\mathbf{F} - \boldsymbol{\mu}_p}{\boldsymbol{\sigma}_p}.
-\]
-The pool does not depend on which mid-vowel variants a participant chose. Because participant and model talker share the same words, a dropped token cannot change the context mix on one side only: if a participant loses \textipa{[Ki]}, whose $F_2$ is low, their mean $F_2$ rises, and without matching every one of their $z_2$ values would fall relative to the model talker's. The model talker's $z$ values, the direction $\mathbf u_{ab}$ and $\Delta_{ab}$ are therefore computed per participant. Equal label weights keep an extra \textipa{[a]} from pulling the centre toward \textipa{[a]}. It needs at least 3 tokens covering 2 labels and a non-zero spread; otherwise the speaker's tokens get no estimate.
-
-\section{Decision and statistics}
+\paragraph{Formants (\texttt{-{}-metric formant}).} Praat Burg, 5 formants below a per-speaker ceiling chosen from reference (\texttt{R}) vowels after Escudero et al.\ (2009), central half of the site, Lobanov-normalized over the \texttt{R} words shared by participant and model talker. This path predates the lexical-token analysis and is kept for DTW sites only.
 
 \paragraph{Pooled contrast.} Both metrics use the same geometry. Let $\mathbf{g}$ be a token's features: $\bar{\mathbf{h}}$ for WavLM, $(z_1,z_2)$ for formants. For each vowel pair $\{a,b\}$ (e.g.\ \textipa{/e/--/E/}), the model talker's differences are pooled over the $K$ sites that contrast it, following Choi et al.\ (2026), who show that S3M representations encode phonological contrasts as roughly linear, shared directions:
 \[
 \boldsymbol\delta_k = \mathbf{g}^{T,a}_k - \mathbf{g}^{T,b}_k, \qquad
 \mathbf{u}_{ab} = \frac{\bar{\boldsymbol\delta}}{\lVert\bar{\boldsymbol\delta}\rVert}, \qquad
-\Delta_{ab} = \frac{1}{K}\sum_k \boldsymbol\delta_k\cdot\mathbf{u}_{ab}, \qquad
-\nu_{ab} = \tfrac12\,\mathrm{sd}_k(\boldsymbol\delta_k\cdot\mathbf{u}_{ab}).
+\Delta_{ab} = \frac{1}{K}\sum_k \boldsymbol\delta_k\cdot\mathbf{u}_{ab}.
 \]
-$\Delta_{ab}$ is the typical size of the contrast and $\nu_{ab}$ how far one model-talker token strays from it. The direction replaces the earlier fixed weight $\lambda=0.5$ on $F_2$: the model talker's own contrasts decide how much each dimension counts. With $K=1$ the direction is just that sentence's own difference, and the script warns.
+$\Delta_{ab}$ is the typical size of the contrast. The direction replaces the earlier fixed weight $\lambda=0.5$ on $F_2$: the model talker's own contrasts decide how much each dimension counts. With $K=1$ the direction is just that sentence's own difference, and the script warns.
 
 \paragraph{Position.} With $\mathbf{m}_k = (\mathbf{g}^{T,h}_k + \mathbf{g}^{T,o}_k)/2$ the site's model talker midpoint and $s=+1$ if the heard value is $a$ ($-1$ otherwise),
 \[
 x = s\,(\mathbf{g}^S - \mathbf{m}_k)\cdot\mathbf{u}_{ab}, \qquad
 \text{position} = \tfrac12 + \frac{x}{\Delta_{ab}}.
 \]
-Position 1 is a typical heard-version vowel and 0 a typical other-version vowel, in units of the model talker's pooled contrast, so $0.75$ means ``a quarter of the contrast past the midpoint, toward the heard version'' at every site. The estimated variant is the heard value if position $>\tfrac12$, else the other. The token is flagged \texttt{uncertain} if $|x| < \nu_{ab}$: it lies closer to the midpoint than one model-talker token's own spread, so the two versions cannot be told apart and the token should be coded by ear. For formants, \texttt{formant\_off\_axis} $= \lVert(\mathbf{g}^S-\mathbf{m}_k) - x s\,\mathbf{u}_{ab}\rVert/\Delta_{ab}$ is the distance from the contrast line in the same units; a large value suggests a third vowel quality rather than either variant.
+Position 1 is a typical heard-version token and 0 a typical other-version token, in units of the model talker's pooled contrast. It stays continuous: no category is assigned. \texttt{formant\_off\_axis} $= \lVert(\mathbf{g}^S-\mathbf{m}_k) - x s\,\mathbf{u}_{ab}\rVert/\Delta_{ab}$ is the distance from the contrast line.
 
-\paragraph{Mixed-effects model.} The test compares each participant's productions across conditions, not against chance. For each site $s$, call $R_s$ its alphabetically first version. Token $i$ by participant $j$ at item $k$ (sentence and site) has
-\[
-y_i = [\,\text{produced}_i = \text{label}(R_s)\,], \qquad
-x_i = \begin{cases} +\tfrac12 & \text{heard } R_s \\ -\tfrac12 & \text{heard the other} \end{cases}
-\]
-where ``produced'' is the perceptual code if present, else the estimated variant. The model is
-\[
-\operatorname{logit} P(y_i = 1) = \beta_0 + u_{0j} + w_k + (\beta_1 + u_{1j})\,x_i,
-\quad u_{0j}\sim\mathcal N(0,\sigma_0^2),\quad u_{1j}\sim\mathcal N(0,\sigma_1^2),\quad w_k\sim\mathcal N(0,\sigma_w^2).
-\]
-Priming predicts $\beta_1 > 0$. A participant who always produces the same variant has slope $\beta_1 + u_{1j} \approx 0$, whatever the match rate. It is fitted by variational Bayes (statsmodels \texttt{BinomialBayesMixedGLM}); the reported $p$ is the normal approximation $2\Phi(-|\hat\beta_1/\mathrm{sd}|)$.
+\paragraph{Permutation test.} For each participant $j$ who heard both versions, $D_j = \overline{\text{pos}}_{j,\,\text{heard }R} - \overline{\text{pos}}_{j,\,\text{heard other}}$, with position oriented toward each site's alphabetically first version $R$, and $T = \frac1J\sum_j D_j$. Condition labels are shuffled within each participant; $p = (\#\{|T^*| \ge |T|\}+1)/(10^4+1)$.
 
-\paragraph{Permutation tests.} Because $\sigma_1$ is poorly estimated with few participants and the variational fit is approximate, \texttt{model.txt} also gives two tests that need neither. For each participant $j$ seen in both conditions,
-\[
-D_j = \overline{v}_{j,\,x=+1/2} - \overline{v}_{j,\,x=-1/2}, \qquad T = \frac1J\sum_j D_j,
-\]
-where $v$ is either $y$ or the position oriented toward $R_s$ ($\text{position}$ if $R_s$ was heard, $1-\text{position}$ otherwise). Each $D_j$ is a within-participant comparison: the participant's baseline, accent and vowel system cancel, and only the condition difference remains. Under the null hypothesis the heard version does not affect production, so the condition labels can be shuffled within each participant. The $p$ value is $(\#\{|T^*| \ge |T|\}+1)/(10^4+1)$ over $10^4$ shuffles.
+\section{Validation}\label{sec:valid}
 
-\paragraph{Agreement with the ear.} When tokens carry \texttt{value\_coded}, \texttt{model.txt} reports the share that agree with \texttt{value\_estimated} and Cohen's $\kappa = (p_o - p_e)/(1 - p_e)$, with $p_e$ the agreement expected from the two marginal distributions.
+\paragraph{Formants.} Section~\ref{sec:formants}: synthetic median $|\Delta F_2|$ 18\,Hz for the chosen pipeline (per held-out voice 23, 13, 24\,Hz); real $F_2$ order holds for both model talkers.
 
-\section{Validation on synthetic speech}\label{sec:valid}
+\paragraph{Liaison detector.} Section~\ref{sec:liaison}: D2 86\% on model talker junctions (z 12/14, t 10/12, p 2/2 correct), D1 64\%; second model talker D2 8/16, D1 9/16, truth unverified (its v1 and v2 decode alike at several junctions).
 
-The test corpus is French TTS (piper): 6 sentences, 10 mid-vowel sites, 2--3 $R$ sites per sentence, and 4 fake participants (80 tokens). Two imitate the heard version and two always produce the same variant. The raw accuracy rewards bias toward the heard version: answering ``heard'' every time scores 60/80, because 60 of the 80 true values are the heard one. \texttt{tests/score.py} therefore also reports accuracy on the 20 tokens where the participant did \emph{not} produce the heard value, and the balanced mean of the two accuracies (0.5 = chance).
-
-\begin{center}\small
-\begin{tabular}{llcccc}
-\toprule
-metric & projection & correct/80 & balanced & group $p$ (GLMM) & fixed producers' slopes \\
-\midrule
-WavLM & heard only & 59 & 0.71 & 0.004 & $+1.06$, $+1.03$ \\
-WavLM (final) & both & 55 & 0.71 & 0.27 & $+0.05$, $+0.05$ \\
-formant (old) & heard only & 56 & 0.63 & 0.0001 & $+2.23$, $+1.76$ \\
-formant (final) & both & 46 & 0.60 & 1.00 & $-0.09$, $0.00$ \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-With the true productions the model gives the two imitators slopes of $+12.8$ and the fixed producers $+0.4$, with $p = 0.24$ for the group. Projecting from the heard version gave a falsely significant group slope with both metrics; projecting from both removes it, at the cost of under-rating one imitator. WavLM flags 51 of 80 tokens as uncertain: the model talker's own token-to-token spread is large next to its contrast, so most tokens need a listen. The permutation test on position gives $p = 0.04$ (group difference $+0.125$), driven mostly by one imitator ($+0.33$).
-
-The formant metric is close to chance on this corpus with every setting tried (balanced 0.51--0.66), and the final version flags 44 of 80 tokens as uncertain. The TTS model talker barely makes some of the contrasts (S01 \texttt{V1}: $F_1$ = 476 vs.\ 474\,Hz), so the corpus cannot tell whether the formant changes help. Each was tested separately against the others; on 20 non-heard tokens one token is 0.025 balanced, so every difference seen (at most $\pm0.06$) is within noise. They are kept because they address known biases, not because the data showed they help.
-
-A classifier that ignores the heard recording (trained on the model talker's $V$ tokens, then applied to each participant token alone) was also tried. On formants it was at chance on the model talker's own tokens (9--11/20, leave one sentence out) and scored 0.43--0.48 on participants. On WavLM, a nearest-category-mean rule scored 10/20 on the model talker and 0.69 on participants. It was not kept.
-
-Consonant context was checked by dropping the four reference vowels next to \textipa{/K/} (\textipa{[Ka]}, \textipa{[ZaK]}, \textipa{[Ki]} twice) from every participant. With matched pools, 4 of 80 decisions changed and \texttt{position} moved by 0.15 on average; with each speaker normalized over their own tokens, 15 changed and \texttt{position} moved by 0.55. On the full corpus, matching changes nothing (every speaker kept the same words, and the same ceilings were chosen), and weighting sites equally changed 3 decisions after one model-talker token was dropped (43 to 46/80, balanced 0.56 to 0.60).
+\paragraph{Projection from both versions.} On the synthetic TTS corpus (6 sentences, 10 vowel sites, 4 fake participants: two imitate the heard version, two always produce the same vowel), projecting sites from the heard version alone placed the interval where the participant looked most like the heard recording, so non-imitators also looked primed (group test $p = 0.004$ WavLM, $p = 0.0001$ formants, under the categorical model since removed). Averaging both projections removed it ($p = 0.27$, $1.00$).
 
 Pause removal was checked by inserting 400\,ms of silence into 12 participant files. Projected site onsets moved by 33\,ms on average (70\,ms in the worst file) with pause removal, and by 39\,ms (99\,ms) without it.
 
 \section{Remaining weaknesses}
 
 \begin{enumerate}[leftmargin=*,label=\arabic*.]
-\item \textbf{Validation.} Accuracy was checked only on synthetic TTS speech, where the formant metric is near chance and WavLM reaches 0.71 balanced. Real accuracy is unknown until the automatic estimates are compared with perceptual coding (agreement and $\kappa$ in \texttt{model.txt}) on real recordings.
-
-\item \textbf{Few reference tokens.} Normalization now uses reference vowels only, which removes the dependence on a participant's variant choices, but the pool is small (12--18 tokens per participant). One tracking error that passes the plausibility ranges still shifts the speaker's scale.
-
-\item \textbf{Residual heard bias.} Averaging both projections removes the asymmetry, but if the two model versions differ in timing, the averaged interval may sit off the vowel in both. Hand-checked TextGrids remain the best defence, and the final model should use \texttt{value\_coded}.
-
-\item \textbf{Model talker noise at the midpoint.} The decision boundary $\mathbf m_k$ still comes from one model-talker token per version. Pooling makes the scale ($\Delta_{ab}$) and the uncertainty band ($\nu_{ab}$) stable, but not the midpoint, which is kept site-specific so that coarticulation is shared by both model-talker tokens.
-
-\item \textbf{Alignment.} DTW still assumes the participant says the whole sentence in order. Pauses are now removed, but restarts and repeated words are not handled; \texttt{check\_alignment} only points to the files that need a listen.
-
-\item \textbf{Formants.} Only $F_1$/$F_2$ are used; the pooled direction weights them from the model talker's contrasts, but $F_3$ (rounding) is not measured. The ceiling search assumes the reference vowels are well placed.
-
-\item \textbf{Different consonants.} Consonant effects cancel only if the participant says the same consonants. A learner who replaces \textipa{/K/} with English \textipa{[\*r]} or a tap shifts the neighbouring vowel's $F_2$/$F_3$ for consonantal reasons, and the script reads that as a vowel difference. \texttt{formant\_off\_axis} may show it; listening to sites next to \textipa{/K/} is the real check. The synthetic corpus has no such participants.
-
-\item \textbf{Fixed parameters.} The 25\% band, 35\,dB threshold, 250\,ms pause, 50\,ms margin and central-50\% window are still set by hand. $\lambda$ is gone, and the uncertainty band comes from the model talker's own spread.
-
-\item \textbf{WavLM features.} They are opaque (no unit like Hz), need about 2\,GB of memory, and the model and layer were tuned on synthetic data only. The pooled direction needs several sentences per vowel pair.
-
-\item \textbf{Statistics.} The permutation tests do not depend on $\sigma_1$ or on the variational approximation, but with 4--10 participants they have little power, and shuffling within participants ignores item imbalance.
+\item \textbf{Power.} One participant, 5 sentences, 101 measured vowel tokens, 14 liaison junctions. Per-phoneme cells have 3--20 tokens.
+\item \textbf{Order confound.} After always follows before: after files are 0.4--1.3\,s shorter. Rate and repetition change formants and DTW costs without any imitation.
+\item \textbf{Model formants.} Model $F_2$ is reconstructed by a generative model (AudioSR). Synthetic error is 18\,Hz median, but 16.7\% of nasal tokens are off by more than 300\,Hz, and AudioSR was tested on one seed per file.
+\item \textbf{Short vowels.} MFA intervals under 50\,ms give unreliable formants; the $\ge 50$\,ms subset checks this. Two schwas (20\,ms) are unmeasurable.
+\item \textbf{Lexical labels.} The label is the dictionary vowel, not what either speaker said; 14 tokens are in words with variable pronunciation. Movement is measured relative to the model token, so the label only groups tokens.
+\item \textbf{Liaison detector.} D2 is right on 24/28 model junctions (D1 18/28); participant liaison counts are detector output.
+\item \textbf{Alignment.} MFA and DTW assume the whole sentence is read in order. Restarts are not handled.
+\item \textbf{Different consonants.} A learner who replaces \textipa{/K/} with English \textipa{[\*r]} shifts the neighbouring vowel's $F_2$/$F_3$ for consonantal reasons, which reads as vowel movement.
 \end{enumerate}
 
 \end{document}
