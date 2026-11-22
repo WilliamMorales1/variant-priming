@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare participant mid vowels with the two model versions of each sentence.
+"""Place participant vowel sites on the model talker's v1-v2 contrast (continuous position, no category).
 
 Corpus layout (see README.md):
     corpus/model/<sentence>_<version>.wav + .TextGrid   (two versions per sentence)
@@ -19,7 +19,6 @@ import pandas as pd
 import parselmouth
 import torch
 from parselmouth.praat import call
-from statsmodels.genmod.bayes_mixed_glm import BinomialBayesMixedGLM
 from transformers import AutoFeatureExtractor, AutoModel
 
 CHECKPOINT = "microsoft/wavlm-large"
@@ -318,11 +317,7 @@ def reference_stats(tokens, keys=None):
 
 
 def contrast_directions(talker, feature):
-    """contrast_directions pools the model talker's A-minus-B differences per vowel pair.
-
-    Each pair gets a unit direction, the mean contrast size along it, and the spread of one
-    model-talker token around its pooled target.
-    """
+    """contrast_directions pools the model talker's A-minus-B differences per vowel pair into a unit direction and mean size."""
     diffs = {}
     for sentence, versions in talker.items():
         (va_name, (_, sa)), (vb_name, (_, sb)) = versions.items()
@@ -341,14 +336,13 @@ def contrast_directions(talker, feature):
         ds = np.array(ds)
         u = ds.mean(axis=0) / (np.linalg.norm(ds.mean(axis=0)) + 1e-8)
         sizes = ds @ u
-        noise = float(np.std(sizes, ddof=1) / 2) if len(ds) > 1 else math.nan
         if len(ds) < 2:
             print(
                 f"warning: vowel pair {pair[0]}/{pair[1]} has 1 sentence; its direction is that "
                 "sentence's own difference",
                 file=sys.stderr,
             )
-        dirs[pair] = (u, float(sizes.mean()), noise)
+        dirs[pair] = (u, float(sizes.mean()))
     return dirs
 
 
@@ -356,22 +350,13 @@ def place(fs, fh, fo, value_heard, value_other, dirs):
     """place locates the participant token on the model talker's contrast: 0 = other version, 1 = heard."""
     pair = tuple(sorted((value_heard, value_other)))
     if pair not in dirs or fs is None or fh is None or fo is None:
-        return math.nan, math.nan, False
-    u, size, noise = dirs[pair]
+        return math.nan, math.nan
+    u, size = dirs[pair]
     sign = 1.0 if value_heard == pair[0] else -1.0
     rel = fs - (fh + fo) / 2
     x = sign * float(rel @ u)
     off = float(np.linalg.norm(rel - (rel @ u) * u)) / size
-    # Within one model-talker token spread of the midpoint, the two versions are not distinguishable.
-    uncertain = not math.isnan(noise) and abs(x) < noise
-    return 0.5 + x / size, off, uncertain
-
-
-def kappa(a, b):
-    labels = sorted(set(a) | set(b))
-    po = np.mean([x == y for x, y in zip(a, b)])
-    pe = sum(np.mean([x == lab for x in a]) * np.mean([y == lab for y in b]) for lab in labels)
-    return (po - pe) / (1 - pe) if pe < 1 else math.nan
+    return 0.5 + x / size, off
 
 
 def analyse(corpus, out, metric):
@@ -503,7 +488,6 @@ def analyse(corpus, out, metric):
                 "start": ss["start"],
                 "end": ss["end"],
                 "duration": ss["end"] - ss["start"],
-                "value_coded": "" if ss["value"] in ("", "?") else ss["value"],
                 "ceiling": ceilings.get(st["participant"], ""),
                 "align_cost": cost,
                 # Far above the corpus's usual cost: restart, hesitation or a misplaced projection.
@@ -519,24 +503,18 @@ def analyse(corpus, out, metric):
             r["F1_heard"], r["F2_heard"], r["F1_other"], r["F2_other"] = *fh, *fo
             if z is not None:
                 r["z1"], r["z2"] = z
-            vu = False
-            r["formant_position"], r["formant_off_axis"], fu = place(
+            # Model talker tokens in this participant's normalisation, for vowel-space plots.
+            if zh is not None and zo is not None:
+                r["z1_heard"], r["z2_heard"], r["z1_other"], r["z2_other"] = *zh, *zo
+            r["formant_position"], r["formant_off_axis"] = place(
                 z, zh, zo, sh["value"], so["value"], formant_dirs.get(p, {})
             )
             if wavlm:
-                r["vector_position"], _, vu = place(
+                r["vector_position"], _ = place(
                     st["rec"].pooled(ss), t_heard.pooled(sh), t_other.pooled(so), sh["value"], so["value"], vector_dirs
                 )
-            pos = r[f"{metric}_position"]
-            if math.isnan(pos):
-                rows.append(r)
-                continue  # too few reference vowels for this speaker to normalise
-            r["position"] = pos
-            r["uncertain"] = fu if metric == "formant" else vu
-            r["value_estimated"] = r["value_heard"] if pos > 0.5 else r["value_other"]
-            r["matches_heard"] = pos > 0.5
-            if r["value_coded"]:
-                r["coded_agrees_auto"] = r["value_coded"] == r["value_estimated"]
+            # NaN when the speaker has too few reference vowels to normalise.
+            r["position"] = r[f"{metric}_position"]
             rows.append(r)
 
     write_csv(
@@ -564,124 +542,56 @@ def analyse(corpus, out, metric):
             "F2_other",
             "z1",
             "z2",
+            "z1_heard",
+            "z2_heard",
+            "z1_other",
+            "z2_other",
             "formant_position",
             "formant_off_axis",
             "vector_position",
             "position",
-            "uncertain",
-            "value_estimated",
-            "matches_heard",
-            "value_coded",
-            "coded_agrees_auto",
         ],
         rows,
     )
-    rows = [r for r in rows if r["value_coded"] or "value_estimated" in r]
-    return fit_model(rows, out)
+    rows = [r for r in rows if not math.isnan(r["position"])]
+    return test_position(rows, out)
 
 
 def oriented(r):
     """oriented codes a token against its site's alphabetically first version."""
-    ref, ref_value = min((r["heard"], r["value_heard"]), (r["other"], r["value_other"]))
-    produced = r["value_coded"] or r["value_estimated"]
-    pos = r.get("position", math.nan)
+    ref = min(r["heard"], r["other"])
+    pos = r["position"]
     return {
         "participant": r["participant"],
-        "item": f"{r['sentence']}:{r['site']}",
-        "y": float(produced == ref_value),
         "heard": 0.5 if r["heard"] == ref else -0.5,
         "pos": pos if r["heard"] == ref else 1 - pos,
-        "match": produced == r["value_heard"],
-        "coded": bool(r["value_coded"]),
-        "uncertain": r.get("uncertain") is True,
     }
 
 
-def within_effect(df, col, rng):
-    """within_effect averages each participant's condition difference and permutes heard within participants."""
-    groups = [
-        (g[col].to_numpy(), g["heard"].to_numpy())
-        for _, g in df.groupby("participant")
-        if g["heard"].nunique() == 2 and g[col].notna().all()
-    ]
+def test_position(rows, out):
+    """test_position writes a within-participant permutation test of position toward the first version."""
+    df = pd.DataFrame([oriented(r) for r in rows], columns=["participant", "heard", "pos"])
+    groups = [(g["pos"].to_numpy(), g["heard"].to_numpy()) for _, g in df.groupby("participant")
+              if g["heard"].nunique() == 2]
     if not groups:
-        return math.nan, math.nan, {}
+        return "no test: needs a participant who heard both versions"
 
     def stat(x, h):
         return x[h > 0].mean() - x[h < 0].mean()
 
+    rng = np.random.default_rng(0)
     obs = np.mean([stat(x, h) for x, h in groups])
     perm = np.mean([[stat(x, rng.permutation(h)) for _ in range(PERMUTATIONS)] for x, h in groups], axis=0)
     p = (np.sum(np.abs(perm) >= abs(obs) - 1e-12) + 1) / (PERMUTATIONS + 1)
-    per = {
-        name: stat(g[col].to_numpy(), g["heard"].to_numpy())
-        for name, g in df.groupby("participant")
-        if g["heard"].nunique() == 2
-    }
-    return obs, p, per
-
-
-def fit_model(rows, out):
-    """fit_model writes the priming tests: a mixed logistic regression and within-participant permutations."""
-    df = pd.DataFrame(
-        [oriented(r) for r in rows], columns=["participant", "item", "y", "heard", "pos", "match", "coded", "uncertain"]
-    )
-    if df["participant"].nunique() < 2 or df["heard"].nunique() < 2:
-        return "no model: needs 2+ participants and both versions heard"
-    vc = {"participant": "0 + C(participant)", "item": "0 + C(item)", "slope": "0 + C(participant):heard"}
-    fit = BinomialBayesMixedGLM.from_formula("y ~ heard", vc, df).fit_vb()
-    b, sd = fit.fe_mean[1], fit.fe_sd[1]
-    z = b / sd
-    slopes = {
-        name.split("[")[1].split("]")[0]: b + mean
-        for name, mean in zip(fit.model.vc_names, fit.vc_mean)
-        if ":heard" in name
-    }
-    rng = np.random.default_rng(0)
-    dy, py, per_y = within_effect(df, "y", rng)
-    auto = df[~df["coded"]]
-    dp, pp, per_p = within_effect(auto, "pos", rng) if len(auto) else (math.nan, math.nan, {})
     lines = [
-        "Mixed-effects logistic regression (variational Bayes, statsmodels)",
-        "produced_ref ~ heard_ref + (1 + heard_ref | participant) + (1 | item)",
-        (
-            f"n = {len(df)} tokens ({df['coded'].sum()} coded by ear, {df['uncertain'].sum()} "
-            f"uncertain), {df['participant'].nunique()} participants, {df['item'].nunique()} items"
-        ),
+        f"Within-participant permutation test ({PERMUTATIONS} shuffles of heard within participant)",
+        f"n = {len(df)} tokens, {len(groups)} participants",
+        f"position toward ref, heard ref - heard other: {obs:+.3f}  p = {p:.4f}",
         "",
-        (
-            f"priming slope   b = {b:+.3f}  sd = {sd:.3f}  z = {z:+.2f}  "
-            f"p(two-sided) = {math.erfc(abs(z) / math.sqrt(2)):.4f}  odds ratio = {math.exp(b):.2f}"
-        ),
-        f"intercept       b = {fit.fe_mean[0]:+.3f}  sd = {fit.fe_sd[0]:.3f}",
-        "",
-        *(
-            f"random sd {name:<12} {math.exp(mean):.3f}  (log-sd posterior sd {s:.3f})"
-            for name, mean, s in zip(fit.model.vcp_names, fit.vcp_mean, fit.vcp_sd)
-        ),
-        "",
-        f"Within-participant permutation tests ({PERMUTATIONS} shuffles of heard within participant)",
-        f"produced_ref rate, heard ref - heard other: {dy:+.3f}  p = {py:.4f}",
-        f"position toward ref (acoustic tokens only):  {dp:+.3f}  p = {pp:.4f}",
-        "",
-        "participant  slope (log-odds)  rate diff  position diff  matches heard",
-        *(
-            f"{p:>11}  {slopes[p]:+16.3f}  {per_y.get(p, math.nan):+9.3f}  "
-            f"{per_p.get(p, math.nan):+13.3f}  {g['match'].sum()}/{len(g)}"
-            for p, g in df.groupby("participant")
-        ),
+        "participant  position diff",
+        *(f"{name:>11}  {stat(g['pos'].to_numpy(), g['heard'].to_numpy()):+13.3f}"
+          for name, g in df.groupby("participant") if g["heard"].nunique() == 2),
     ]
-    coded = [r for r in rows if r["value_coded"] and "value_estimated" in r]
-    if coded:
-        a = [r["value_coded"] for r in coded]
-        e = [r["value_estimated"] for r in coded]
-        lines += [
-            "",
-            (
-                f"ear vs machine: {sum(x == y for x, y in zip(a, e))}/{len(coded)} agree, "
-                f"Cohen's kappa = {kappa(a, e):.3f}"
-            ),
-        ]
     text = "\n".join(lines) + "\n"
     (out / "model.txt").write_text(text, encoding="utf-8")
     return text

@@ -7,7 +7,7 @@
 form Review participant site TextGrids
 	sentence Corpus corpus
 	sentence Results results
-	comment Only files with check_alignment or an uncertain vowel in sites.csv:
+	comment Only files with check_alignment in sites.csv:
 	boolean Flagged_only 0
 	comment Also reopen files that already have a hand-corrected TextGrid:
 	boolean Redo_manual 0
@@ -68,11 +68,6 @@ for ifile to nfiles
 					if a$ = "True" and index (flags$, "align") = 0
 						flags$ = flags$ + "align "
 					endif
-					unc$ = Get value: row, "uncertain"
-					if unc$ = "True"
-						site$ = Get value: row, "site"
-						flags$ = flags$ + site$ + "? "
-					endif
 				endif
 			endfor
 		endif
@@ -106,7 +101,7 @@ procedure Review
 		Formant settings: ceiling, 5, 0.025, 30, 1
 	endeditor
 	beginPause: "Review " + name$
-		comment: "Fix V/R/L boundaries; replace ? with the value heard (V1=E)."
+		comment: "Fix V/R/L boundaries. Labels are ignored."
 		comment: "Flags: " + flags$
 	clicked = endPause: "Stop", "Skip", "Save", 3
 	if clicked = 3

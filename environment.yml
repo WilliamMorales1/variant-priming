@@ -6,7 +6,6 @@ dependencies:
   - numpy>=2.0
   - pandas>=2.0
   - praat-parselmouth>=0.4.3
-  - statsmodels>=0.14
   - pytorch>=2.6
   - transformers>=4.40
   - pytest>=8

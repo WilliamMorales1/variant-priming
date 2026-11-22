@@ -9,7 +9,10 @@ hits = {True: [0, 0], False: [0, 0]}
 for r in csv.DictReader(Path(sys.argv[2], "sites.csv").read_text().splitlines()):
     t = truth[f"{r['participant']}_{r['sentence']}_{r['heard']}"][r["site"]]
     h = hits[t == r["value_heard"]]
-    h[0] += r["value_estimated"] == t
+    if not r["position"]:
+        continue
+    # position > 0.5 = nearer the heard token; a scoring convenience on synthetic truth, not a category claim.
+    h[0] += (float(r["position"]) > 0.5) == (t == r["value_heard"])
     h[1] += 1
 ok, n = hits[True][0] + hits[False][0], hits[True][1] + hits[False][1]
 bal = sum(a / b for a, b in hits.values() if b) / sum(1 for _, b in hits.values() if b)

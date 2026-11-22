@@ -65,10 +65,11 @@ def test_end_to_end_formant(corpus, tmp_path):
     assert len(rows) == 8
     assert (rows["duration"] > 0.1).all()
     imitator, fixed = rows[rows.participant == "P01"], rows[rows.participant == "P02"]
-    assert (imitator.value_estimated == imitator.value_heard).all()
-    assert (fixed.value_estimated == "e").all()
+    assert (imitator.position > 0.5).all()
+    assert ((fixed.position > 0.5) == (fixed.value_heard == "e")).all()
+    assert not {"value_estimated", "matches_heard", "uncertain"} & set(rows.columns)
     assert (corpus / "participants" / "P01_S01_A.auto.TextGrid").exists()
-    assert "priming slope" in (tmp_path / "model.txt").read_text()
+    assert "position toward ref" in (tmp_path / "model.txt").read_text()
 
 
 def test_manual_textgrid_overrides_projection(corpus, tmp_path):
@@ -83,8 +84,7 @@ def test_manual_textgrid_overrides_projection(corpus, tmp_path):
         manual.unlink()
     row = ap.pd.read_csv(tmp_path / "sites.csv").query("participant == 'P02' and sentence == 'S01' and heard == 'A'")
     assert row.textgrid.item() == "manual"
-    assert row.value_coded.item() == "e"
-    assert "ear vs machine: 1/1 agree" in (tmp_path / "model.txt").read_text()
+    assert "value_coded" not in row.columns
 
 
 def test_sites_round_trip(tmp_path):
@@ -173,21 +173,15 @@ def test_contrast_directions_and_place():
     values = {"S1": ("e", "E"), "S2": ("E", "e")}
     talker = {s: {v: (None, {"V1": {"value": values[s][i]}}) for i, v in enumerate("AB")} for s in values}
     dirs = ap.contrast_directions(talker, lambda s, v, k: feats[(s, v)])
-    u, size, noise = dirs[("E", "e")]
+    u, size = dirs[("E", "e")]
     assert u == pytest.approx([-1.0, 0.0])
     assert size == pytest.approx(2.2)
-    assert noise == pytest.approx(0.1414, abs=1e-3)
     fh, fo = feats[("S1", "A")], feats[("S1", "B")]  # heard [e], other [E]
     assert ap.place(fh, fh, fo, "e", "E", dirs)[0] == pytest.approx(1 / 1.1 * 0.5 + 0.5)
     assert ap.place(fo, fh, fo, "e", "E", dirs)[0] == pytest.approx(0.5 - 1 / 1.1 * 0.5)
-    pos, off, uncertain = ap.place(np.array([0.0, 0.5]), fh, fo, "e", "E", dirs)
-    assert pos == pytest.approx(0.5) and off == pytest.approx(0.5 / 2.2) and uncertain
+    pos, off = ap.place(np.array([0.0, 0.5]), fh, fo, "e", "E", dirs)
+    assert pos == pytest.approx(0.5) and off == pytest.approx(0.5 / 2.2)
     assert math.isnan(ap.place(fh, fh, fo, "o", "O", dirs)[0])
-
-
-def test_kappa():
-    assert ap.kappa(["e", "E", "e"], ["e", "E", "e"]) == pytest.approx(1.0)
-    assert ap.kappa(["e", "e", "E", "E"], ["e", "E", "e", "E"]) == pytest.approx(0.0)
 
 
 def rows_for(participant, imitates, n=6):
@@ -204,8 +198,6 @@ def rows_for(participant, imitates, n=6):
                     "other": other,
                     "value_heard": vh,
                     "value_other": vo,
-                    "value_coded": "",
-                    "value_estimated": vh if imitates else "e",
                     "position": 0.9 if imitates else 0.5,
                 }
             )
@@ -214,17 +206,14 @@ def rows_for(participant, imitates, n=6):
 
 def test_oriented_codes_against_first_version():
     r = rows_for("P", True, 1)
-    assert ap.oriented(r[0])["heard"] == 0.5 and ap.oriented(r[0])["y"] == 1.0
-    assert ap.oriented(r[1])["heard"] == -0.5 and ap.oriented(r[1])["y"] == 0.0
-    assert ap.oriented(r[1])["pos"] == pytest.approx(0.1)
+    assert ap.oriented(r[0])["heard"] == 0.5 and ap.oriented(r[0])["pos"] == pytest.approx(0.9)
+    assert ap.oriented(r[1])["heard"] == -0.5 and ap.oriented(r[1])["pos"] == pytest.approx(0.1)
 
 
-def test_fit_model_separates_imitators_from_fixed_producers(tmp_path):
+def test_position_separates_imitators_from_fixed_producers(tmp_path):
     rows = [r for p in ("P1", "P2", "P3") for r in rows_for(p, True)] + rows_for("P4", False)
-    text = ap.fit_model(rows, tmp_path)
-    b = float(text.split("priming slope   b = ")[1].split()[0])
-    assert b > 1
-    rate = text.split("heard ref - heard other: ")[1].split()
-    assert float(rate[0]) == pytest.approx(0.75)
-    assert float(rate[3]) < 0.05
+    text = ap.test_position(rows, tmp_path)
+    diff, p = text.split("heard ref - heard other: ")[1].split()[0:4:3]
+    assert float(diff) == pytest.approx(0.6)
+    assert float(p) < 0.05
     assert (tmp_path / "model.txt").exists()
