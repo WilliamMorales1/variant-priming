@@ -12,7 +12,7 @@ import pandas as pd
 from scipy.io import wavfile
 
 sys.path.insert(0, ".")
-import formants  # noqa: E402
+import formants
 
 B, O = Path(sys.argv[1]), Path(sys.argv[2])
 O.mkdir(parents=True, exist_ok=True)
@@ -43,8 +43,8 @@ for (d, stem), g in toks.groupby(["dir", "stem"]):
             a = tr[(t >= lo - 0.005) & (t <= hi + 0.005)][["F1", "F2", "F3"]].to_numpy()
             med = np.median(a, axis=0) if len(a) else np.full(3, np.nan)
             jit = np.median(np.abs(np.diff(a[:, 1]))) if len(a) > 1 else np.nan
-            rows.append(dict(file=f"{d}/{stem}", word=r.word, phone=r.phone, t0=r.t0, t1=r.t1, config=be,
-                             F1=med[0], F2=med[1], F3=med[2], jit2=jit, nfr=len(a)))
+            rows.append({"file": f"{d}/{stem}", "word": r.word, "phone": r.phone, "t0": r.t0, "t1": r.t1, "config": be,
+                             "F1": med[0], "F2": med[1], "F3": med[2], "jit2": jit, "nfr": len(a)})
     for be in ("ff", "cnn"):
         for r in g.itertuples():
             lo, hi = r.t0 + 0.25 * (r.t1 - r.t0), r.t0 + 0.75 * (r.t1 - r.t0)
@@ -56,7 +56,7 @@ for (d, stem), g in toks.groupby(["dir", "stem"]):
             except Exception as ex:  # noqa: BLE001
                 print("estimate fail", d, stem, r.t0, be, ex)
                 f = (np.nan,) * 3
-            rows.append(dict(file=f"{d}/{stem}", word=r.word, phone=r.phone, t0=r.t0, t1=r.t1, config=be,
-                             F1=f[0], F2=f[1], F3=f[2], jit2=np.nan, nfr=1))
+            rows.append({"file": f"{d}/{stem}", "word": r.word, "phone": r.phone, "t0": r.t0, "t1": r.t1, "config": be,
+                             "F1": f[0], "F2": f[1], "F3": f[2], "jit2": np.nan, "nfr": 1})
     print(d, stem, flush=True)
 pd.DataFrame(rows).to_csv(O / f"M6_{'_'.join(sys.argv[3:]) or 'all'}.csv", index=False)

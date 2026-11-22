@@ -112,14 +112,14 @@ def main():
         "",
         "Colab methods (T4, `f2/colab/run_nn.sh`, collected by `f2/nn_collect.py`):",
         "",
-        "- M6 DeepFormants (MLSpeech pretrained; rnn/crnn tracks, ff/cnn window estimates) on denoised and original audio. "
-        "Fails: real F2 order broken on both talkers (i<e, e<ɛ, y>i); /i/ F2 underestimated by ~540 Hz. Trained on full-band speech.",
+        ("- M6 DeepFormants (MLSpeech pretrained; rnn/crnn tracks, ff/cnn window estimates) on denoised and original audio. "
+        "Fails: real F2 order broken on both talkers (i<e, e<ɛ, y>i); /i/ F2 underestimated by ~540 Hz. Trained on full-band speech."),
         "- M7 FormantsTracker heat-map (MLSpeech pretrained). Fails: real F2 order (model_alt i<e on original; model_alt o<u on denoised).",
-        "- M8 neural denoise of original audio, then local M1/M4: dfn = DeepFilterNet3, demucs = denoiser dns64. "
-        "Outputs same length, lag 0 ms, so original TextGrids reused. dfn fails real order (i<e on model); demucs passes.",
-        "- M9 bandwidth extension: audiosr = AudioSR 0.0.7 `speech` model (seed 42, 50 DDIM steps, guidance 3.5) to 48 kHz, then local M1/M4. "
+        ("- M8 neural denoise of original audio, then local M1/M4: dfn = DeepFilterNet3, demucs = denoiser dns64. "
+        "Outputs same length, lag 0 ms, so original TextGrids reused. dfn fails real order (i<e on model); demucs passes."),
+        ("- M9 bandwidth extension: audiosr = AudioSR 0.0.7 `speech` model (seed 42, 50 DDIM steps, guidance 3.5) to 48 kHz, then local M1/M4. "
         "Lag 0 ms; 4-6 kHz energy raised from about -89 dB to -25..-31 dB re 300-1000 Hz. Accepted: synthetic F2 error drops below original. "
-        "Generative, so output depends on seed and GPU run; seed robustness not tested. NU-Wave 2 not tried: no packaged pretrained weights.",
+        "Generative, so output depends on seed and GPU run; seed robustness not tested. NU-Wave 2 not tried: no packaged pretrained weights."),
         "",
     ]
     lines += [
