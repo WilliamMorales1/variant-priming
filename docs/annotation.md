@@ -22,11 +22,10 @@ Once per recording, in Praat: add an interval tier named `sites` and label each 
 
 | prefix | type | interval covers | example labels |
 |---|---|---|---|
-| `V` | vowel that differs between versions | the vowel | `V1=e` / `V1=E` |
 | `R` | reference vowel | a clear `a`, `i` or `u`, same word in both versions | `R1=a` |
 | `L` | liaison junction | the word junction | `L1=z` / `L1=0` |
 
-`V` sites feed the DTW `position` measure only; the main vowel analysis uses lexicon tokens instead. Only `V` sites whose value differs between the two versions get a position. `R` sites are not tested: they alone set each speaker's formant normalization (Lobanov, each label weighted equally) and ceiling, so a participant's own variant choices cannot shift them. Every sentence needs 2 or 3, ideally covering `a`, `i` and `u` across the corpus; the script stops if a sentence has fewer than 2. An `R` token whose F1/F2 is impossible for its label (e.g. `i` with F1 > 700 Hz, usually a misplaced interval) is dropped from normalization with a message. `L` sites are projected into the participant's `.auto.TextGrid`; liaison itself is scored by the automatic detector in `liaison/` (see [output](output.md#liaison-liaison)).
+No vowel-variant sites: every vowel is a lexicon token (above). `R` sites set the formant ceiling shown in `review_sites.praat` and listed in `sites.csv`. Every sentence needs 2 or 3, ideally covering `a`, `i` and `u` across the corpus; the script stops if a sentence has fewer than 2. An `R` token whose F1/F2 is impossible for its label (e.g. `i` with F1 > 700 Hz, usually a misplaced interval) is dropped from the ceiling search with a message. `L` sites are projected into the participant's `.auto.TextGrid`; liaison itself is scored by the automatic detector in `liaison/` (see [output](output.md#liaison-liaison)).
 
 ## Formant ceilings
 

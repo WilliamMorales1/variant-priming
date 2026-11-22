@@ -8,14 +8,14 @@ Any language works if a pronunciation lexicon and an MFA acoustic model exist. S
 
 ## Dependencies
 
-Python 3.10+ with numpy, pandas, praat-parselmouth (formants, TextGrids), PyTorch 2.6+ and transformers (WavLM metric). Dev: pytest, ruff. Pinned in `environment.yml` (conda) and `pyproject.toml` (pip); see [Setup](docs/setup.md). [Praat](https://www.fon.hum.uva.nl/praat/) is needed for annotation and `review_sites.praat`.
+Python 3.10+ with numpy, pandas, praat-parselmouth (formants, TextGrids), PyTorch 2.6+ and transformers (Colab scripts in `f2/colab`, `liaison/colab`). Dev: pytest, ruff. Pinned in `environment.yml` (conda) and `pyproject.toml` (pip); see [Setup](docs/setup.md). [Praat](https://www.fon.hum.uva.nl/praat/) is needed for annotation and `review_sites.praat`.
 
 ## Quick start
 
 ```fish
 conda env create -f environment.yml
 conda activate variant-priming
-python analyse_priming.py corpus -o results                    # MFCC/WavLM DTW junction and utterance measures
+python analyse_priming.py corpus -o results                    # MFCC DTW projection of R and L sites
 python analyse_vowels.py MODEL_FM PART_FM PART_TG v2 results/vowels   # all-vowel F1/F2 movement
 python plots/vowel_chart.py results/vowels --tokens               # mean per phoneme: model, before, after
 python plots/movement_chart.py results/vowels                   # per-token arrows relative to heard model token
@@ -34,7 +34,7 @@ A run peaks at about 2 GB of RAM and runs on a laptop CPU.
 
 - [Setup](docs/setup.md): conda, pip, CPU-only PyTorch, tests.
 - [Annotation](docs/annotation.md): corpus layout, model-talker TextGrids, formant ceilings, reviewing participant files.
-- [Output](docs/output.md): how a vowel is placed, `sites.csv` columns, `model.txt`, limits.
+- [Output](docs/output.md): `vowels.csv`, `vowel_summary.csv`, liaison and `sites.csv` columns, limits.
 - [Labeling](docs/labeling.md): denoising, the Wiktionary lexicon, the model liaison label page.
 - [Validation](docs/validation.md): results on the synthetic TTS corpus and how to rebuild it.
 

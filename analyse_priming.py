@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Place participant vowel sites on the model talker's v1-v2 contrast (continuous position, no category).
+"""Project the model talker's R (reference vowel) and L (liaison) sites onto participant recordings by MFCC DTW.
 
 Corpus layout (see README.md):
     corpus/model/<sentence>_<version>.wav + .TextGrid   (two versions per sentence)
@@ -15,14 +15,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import parselmouth
-import torch
 from parselmouth.praat import call
-from transformers import AutoFeatureExtractor, AutoModel
 
-CHECKPOINT = "microsoft/wavlm-large"
-LAYER = 24
 SITE_TIER = "sites"
 MODEL_SPEAKER = "model"
 # Searched per speaker unless speakers.csv fixes one (Escudero et al. 2009).
@@ -35,14 +30,9 @@ SILENCE_DB = 35.0
 EDGE = 0.05
 PAUSE = 0.25
 MIN_SITE = 0.01
-PERMUTATIONS = 10000
 
 TALKER_RE = re.compile(r"^(?P<sentence>[^_]+)_(?P<version>[^_]+)$")
 PARTICIPANT_RE = re.compile(r"^(?P<participant>[^_]+)_(?P<sentence>[^_]+)_(?P<version>[^_]+)$")
-
-
-def is_vowel(site_id):
-    return site_id[:1].upper() == "V"
 
 
 def is_reference(site_id):
@@ -89,23 +79,6 @@ def mfcc(sound):
     return np.vstack([cep, np.gradient(cep, axis=1)]).T, m.xs()
 
 
-class WavLM:
-    """WavLM returns one hidden layer of the speech model as frame features."""
-
-    def __init__(self):
-        self.extractor = AutoFeatureExtractor.from_pretrained(CHECKPOINT)
-        self.model = AutoModel.from_pretrained(CHECKPOINT).eval()
-        self.rate = self.extractor.sampling_rate
-
-    def __call__(self, sound):
-        snd = sound if sound.sampling_frequency == self.rate else sound.resample(self.rate)
-        inputs = self.extractor(snd.values[0].astype(np.float32), sampling_rate=self.rate, return_tensors="pt")
-        with torch.inference_mode():
-            h = self.model(inputs.input_values, output_hidden_states=True).hidden_states[LAYER][0]
-        # 20 ms hop, ~25 ms receptive field.
-        return h.numpy(), sound.xmin + 0.0125 + 0.02 * np.arange(len(h))
-
-
 def speech_frames(times, level):
     """speech_frames returns the frame indices kept for alignment: the speech span minus long pauses."""
     speech = level > level.max() - SILENCE_DB
@@ -127,10 +100,9 @@ def speech_frames(times, level):
 class Recording:
     """Recording caches the analyses of one wav file."""
 
-    def __init__(self, wav, wavlm):
+    def __init__(self, wav):
         self.sound = parselmouth.Sound(str(wav)).convert_to_mono()
         self.duration = self.sound.get_total_duration()
-        self.wavlm = wavlm
         self._intensity = None
         self._formants = {}
         self._features = {}
@@ -161,18 +133,8 @@ class Recording:
         return self._features[extractor]
 
     def speech(self):
-        # Alignment uses MFCCs: WavLM's 20 ms hop placed boundaries worse on the test corpus.
         feats, times, keep = self.features(mfcc)
         return feats[keep], times[keep]
-
-    def pooled(self, site):
-        feats, times, _ = self.features(self.wavlm)
-        idx = np.flatnonzero((times >= site["start"]) & (times <= site["end"]))
-        if not len(idx):
-            idx = [int(np.argmin(np.abs(times - (site["start"] + site["end"]) / 2)))]
-        # Unit-normalised frames: cosine geometry suits WavLM better than raw Euclidean.
-        f = feats[idx] / (np.linalg.norm(feats[idx], axis=1, keepdims=True) + 1e-8)
-        return f.mean(axis=0)
 
 
 def dtw_path(x, y):
@@ -231,7 +193,7 @@ def load_ceilings(corpus):
         return {row["speaker"]: float(row["formant_ceiling"]) for row in csv.DictReader(f)}
 
 
-def load_talker(corpus, wavlm):
+def load_talker(corpus):
     talker = {}
     for wav in sorted((corpus / "model").glob("*.wav")):
         m = TALKER_RE.match(wav.stem)
@@ -240,7 +202,7 @@ def load_talker(corpus, wavlm):
             sys.exit(f"{wav.name}: expected <sentence>_<version>.wav")
         if not tg.exists():
             sys.exit(f"{wav.name}: missing {tg.name}")
-        talker.setdefault(m["sentence"], {})[m["version"]] = (Recording(wav, wavlm), read_sites(tg))
+        talker.setdefault(m["sentence"], {})[m["version"]] = (Recording(wav), read_sites(tg))
     for sentence, versions in talker.items():
         if len(versions) != 2:
             sys.exit(f"sentence {sentence}: need exactly 2 model versions, found {sorted(versions)}")
@@ -294,75 +256,9 @@ def choose_ceiling(refs, targets=None):
     return best
 
 
-def reference_stats(tokens, keys=None):
-    """reference_stats returns a speaker's F1/F2 centre and spread from reference vowels only.
-
-    tokens holds (label, site key, formants); keys restricts them to a given set of sites.
-    """
-    by_site = {}
-    for label, key, f in tokens:
-        if keys is None or key in keys:
-            by_site.setdefault((label, key), []).append(f)
-    labels = {label for label, _ in by_site}
-    if sum(len(v) for v in by_site.values()) < 3 or len(labels) < 2:
-        return None
-    # Each label weighs the same, and each site the same within its label, so an extra [a] or a
-    # site said twice does not pull the centre.
-    n_sites = {lab: sum(1 for l, _ in by_site if l == lab) for lab in labels}
-    w = np.concatenate([np.full(len(v), 1 / (len(v) * n_sites[l])) for (l, _), v in by_site.items()])
-    arr = np.concatenate([np.array(v) for v in by_site.values()])
-    mu = (w[:, None] * arr).sum(axis=0) / w.sum()
-    sd = np.sqrt((w[:, None] * (arr - mu) ** 2).sum(axis=0) / w.sum())
-    return (mu, sd) if (sd > 0).all() else None
-
-
-def contrast_directions(talker, feature):
-    """contrast_directions pools the model talker's A-minus-B differences per vowel pair into a unit direction and mean size."""
-    diffs = {}
-    for sentence, versions in talker.items():
-        (va_name, (_, sa)), (vb_name, (_, sb)) = versions.items()
-        for k in sa.keys() & sb.keys():
-            va, vb = sa[k]["value"], sb[k]["value"]
-            if not is_vowel(k) or va == vb:
-                continue
-            pair = tuple(sorted((va, vb)))
-            fa, fb = feature(sentence, va_name, k), feature(sentence, vb_name, k)
-            if fa is None or fb is None:
-                continue
-            d = fa - fb
-            diffs.setdefault(pair, []).append(d if va == pair[0] else -d)
-    dirs = {}
-    for pair, ds in diffs.items():
-        ds = np.array(ds)
-        u = ds.mean(axis=0) / (np.linalg.norm(ds.mean(axis=0)) + 1e-8)
-        sizes = ds @ u
-        if len(ds) < 2:
-            print(
-                f"warning: vowel pair {pair[0]}/{pair[1]} has 1 sentence; its direction is that "
-                "sentence's own difference",
-                file=sys.stderr,
-            )
-        dirs[pair] = (u, float(sizes.mean()))
-    return dirs
-
-
-def place(fs, fh, fo, value_heard, value_other, dirs):
-    """place locates the participant token on the model talker's contrast: 0 = other version, 1 = heard."""
-    pair = tuple(sorted((value_heard, value_other)))
-    if pair not in dirs or fs is None or fh is None or fo is None:
-        return math.nan, math.nan
-    u, size = dirs[pair]
-    sign = 1.0 if value_heard == pair[0] else -1.0
-    rel = fs - (fh + fo) / 2
-    x = sign * float(rel @ u)
-    off = float(np.linalg.norm(rel - (rel @ u) * u)) / size
-    return 0.5 + x / size, off
-
-
-def analyse(corpus, out, metric):
+def analyse(corpus, out):
     fixed = load_ceilings(corpus)
-    wavlm = WavLM() if metric == "vector" else None
-    talker = load_talker(corpus, wavlm)
+    talker = load_talker(corpus)
     out.mkdir(parents=True, exist_ok=True)
 
     participants = []
@@ -376,7 +272,7 @@ def analyse(corpus, out, metric):
             print(f"skip {wav.name}: no model version {sentence}_{heard}", file=sys.stderr)
             continue
         other = next(v for v in talker[sentence] if v != heard)
-        rec = Recording(wav, wavlm)
+        rec = Recording(wav)
         manual = wav.with_suffix(".TextGrid")
         if manual.exists():
             sites, source, cost = read_sites(manual), "manual", math.nan
@@ -433,34 +329,6 @@ def analyse(corpus, out, metric):
     for speaker in refs.keys() - {MODEL_SPEAKER}:
         ceilings[speaker] = fixed.get(speaker) or choose_ceiling([t[:4] for t in refs[speaker]], targets)
         keep_references(speaker)
-    # Both sides of a comparison are normalised over the same reference words, so consonant
-    # effects on those vowels (e.g. a lowered F2 after uvular /R/) weigh the same in both.
-    stats, talker_stats = {}, {}
-    for speaker, toks in kept.items():
-        if speaker == MODEL_SPEAKER:
-            continue
-        shared = {key for _, key, _ in toks} & set(targets)
-        stats[speaker] = reference_stats(toks, shared)
-        talker_stats[speaker] = reference_stats(kept[MODEL_SPEAKER], shared)
-
-    def z_score(f, st):
-        return None if st is None or np.isnan(f).any() else (f - st[0]) / st[1]
-
-    talker_f = {}
-    for sentence, versions in talker.items():
-        for version, (rec, sites) in versions.items():
-            for k, s in sites.items():
-                if is_vowel(k):
-                    talker_f[(sentence, version, k)] = np.array(
-                        rec.vowel(s, ceilings.get(MODEL_SPEAKER, CEILINGS[len(CEILINGS) // 2]))
-                    )
-    talker_z, formant_dirs = {}, {}
-    for speaker, tst in talker_stats.items():
-        talker_z[speaker] = {key: z_score(f, tst) for key, f in talker_f.items()}
-        formant_dirs[speaker] = contrast_directions(talker, lambda s, v, k, tz=talker_z[speaker]: tz.get((s, v, k)))
-    vector_dirs = (
-        contrast_directions(talker, lambda s, v, k: talker[s][v][0].pooled(talker[s][v][1][k])) if wavlm else {}
-    )
 
     costs = np.array([st["align_cost"] for st in participants if not math.isnan(st["align_cost"])])
     med = np.median(costs) if len(costs) else math.nan
@@ -468,53 +336,30 @@ def analyse(corpus, out, metric):
 
     rows = []
     for st in participants:
-        sentence, heard, other = st["sentence"], st["heard"], st["other"]
-        t_heard, sites_heard = talker[sentence][heard]
-        t_other, sites_other = talker[sentence][other]
+        sites_heard = talker[st["sentence"]][st["heard"]][1]
         cost = st["align_cost"]
-        for site_id in sorted(sites_heard.keys() & sites_other.keys() & st["sites"].keys()):
-            sh, so, ss = sites_heard[site_id], sites_other[site_id], st["sites"][site_id]
-            if not is_vowel(site_id) or sh["value"] == so["value"]:
-                continue  # liaison sites are projected into the TextGrid for listening only
+        # Far above the corpus's usual cost: restart, hesitation or a misplaced projection.
+        st["check"] = bool(cost > med + 4 * 1.4826 * mad) if not math.isnan(cost) else ""
+        ceiling = ceilings.get(st["participant"], CEILINGS[len(CEILINGS) // 2])
+        for site_id in sorted(sites_heard.keys() & st["sites"].keys()):
+            ss = st["sites"][site_id]
             r = {
                 "participant": st["participant"],
-                "sentence": sentence,
-                "heard": heard,
-                "other": other,
+                "sentence": st["sentence"],
+                "heard": st["heard"],
+                "other": st["other"],
                 "site": site_id,
-                "value_heard": sh["value"],
-                "value_other": so["value"],
+                "value_heard": sites_heard[site_id]["value"],
                 "textgrid": st["textgrid"],
                 "start": ss["start"],
                 "end": ss["end"],
                 "duration": ss["end"] - ss["start"],
                 "ceiling": ceilings.get(st["participant"], ""),
                 "align_cost": cost,
-                # Far above the corpus's usual cost: restart, hesitation or a misplaced projection.
-                "check_alignment": bool(cost > med + 4 * 1.4826 * mad) if not math.isnan(cost) else "",
+                "check_alignment": st["check"],
             }
-            p = st["participant"]
-            f = np.array(st["rec"].vowel(ss, ceilings.get(p, CEILINGS[len(CEILINGS) // 2])))
-            z = z_score(f, stats.get(p))
-            fh, fo = talker_f[(sentence, heard, site_id)], talker_f[(sentence, other, site_id)]
-            tz = talker_z.get(p, {})
-            zh, zo = tz.get((sentence, heard, site_id)), tz.get((sentence, other, site_id))
-            r["F1"], r["F2"] = f
-            r["F1_heard"], r["F2_heard"], r["F1_other"], r["F2_other"] = *fh, *fo
-            if z is not None:
-                r["z1"], r["z2"] = z
-            # Model talker tokens in this participant's normalisation, for vowel-space plots.
-            if zh is not None and zo is not None:
-                r["z1_heard"], r["z2_heard"], r["z1_other"], r["z2_other"] = *zh, *zo
-            r["formant_position"], r["formant_off_axis"] = place(
-                z, zh, zo, sh["value"], so["value"], formant_dirs.get(p, {})
-            )
-            if wavlm:
-                r["vector_position"], _ = place(
-                    st["rec"].pooled(ss), t_heard.pooled(sh), t_other.pooled(so), sh["value"], so["value"], vector_dirs
-                )
-            # NaN when the speaker has too few reference vowels to normalise.
-            r["position"] = r[f"{metric}_position"]
+            if is_reference(site_id):
+                r["F1"], r["F2"] = st["rec"].vowel(ss, ceiling)
             rows.append(r)
 
     write_csv(
@@ -526,7 +371,6 @@ def analyse(corpus, out, metric):
             "other",
             "site",
             "value_heard",
-            "value_other",
             "textgrid",
             "start",
             "end",
@@ -536,65 +380,11 @@ def analyse(corpus, out, metric):
             "ceiling",
             "F1",
             "F2",
-            "F1_heard",
-            "F2_heard",
-            "F1_other",
-            "F2_other",
-            "z1",
-            "z2",
-            "z1_heard",
-            "z2_heard",
-            "z1_other",
-            "z2_other",
-            "formant_position",
-            "formant_off_axis",
-            "vector_position",
-            "position",
         ],
         rows,
     )
-    rows = [r for r in rows if not math.isnan(r["position"])]
-    return test_position(rows, out)
-
-
-def oriented(r):
-    """oriented codes a token against its site's alphabetically first version."""
-    ref = min(r["heard"], r["other"])
-    pos = r["position"]
-    return {
-        "participant": r["participant"],
-        "heard": 0.5 if r["heard"] == ref else -0.5,
-        "pos": pos if r["heard"] == ref else 1 - pos,
-    }
-
-
-def test_position(rows, out):
-    """test_position writes a within-participant permutation test of position toward the first version."""
-    df = pd.DataFrame([oriented(r) for r in rows], columns=["participant", "heard", "pos"])
-    groups = [(g["pos"].to_numpy(), g["heard"].to_numpy()) for _, g in df.groupby("participant")
-              if g["heard"].nunique() == 2]
-    if not groups:
-        return "no test: needs a participant who heard both versions"
-
-    def stat(x, h):
-        return x[h > 0].mean() - x[h < 0].mean()
-
-    rng = np.random.default_rng(0)
-    obs = np.mean([stat(x, h) for x, h in groups])
-    perm = np.mean([[stat(x, rng.permutation(h)) for _ in range(PERMUTATIONS)] for x, h in groups], axis=0)
-    p = (np.sum(np.abs(perm) >= abs(obs) - 1e-12) + 1) / (PERMUTATIONS + 1)
-    lines = [
-        f"Within-participant permutation test ({PERMUTATIONS} shuffles of heard within participant)",
-        f"n = {len(df)} tokens, {len(groups)} participants",
-        f"position toward ref, heard ref - heard other: {obs:+.3f}  p = {p:.4f}",
-        "",
-        "participant  position diff",
-        *(f"{name:>11}  {stat(g['pos'].to_numpy(), g['heard'].to_numpy()):+13.3f}"
-          for name, g in df.groupby("participant") if g["heard"].nunique() == 2),
-    ]
-    text = "\n".join(lines) + "\n"
-    (out / "model.txt").write_text(text, encoding="utf-8")
-    return text
+    flagged = sum(st["check"] is True for st in participants)
+    return f"{len(participants)} participant files, {len(rows)} sites, {flagged} flagged check_alignment"
 
 
 def write_csv(path, cols, rows):
@@ -609,15 +399,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("corpus", type=Path, nargs="?", default=Path("corpus"))
     ap.add_argument("-o", "--out", type=Path, default=Path("results"))
-    ap.add_argument(
-        "--metric",
-        choices=("vector", "formant"),
-        default="vector",
-        help="WavLM pooled contrast vector, or Lobanov F1/F2 (fast, no model download)",
-    )
     args = ap.parse_args()
-    print(analyse(args.corpus, args.out, args.metric))
-    print(f"wrote {args.out}/sites.csv, model.txt")
+    print(analyse(args.corpus, args.out))
+    print(f"wrote {args.out}/sites.csv")
 
 
 if __name__ == "__main__":

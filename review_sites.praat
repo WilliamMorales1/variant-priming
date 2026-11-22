@@ -101,7 +101,7 @@ procedure Review
 		Formant settings: ceiling, 5, 0.025, 30, 1
 	endeditor
 	beginPause: "Review " + name$
-		comment: "Fix V/R/L boundaries. Labels are ignored."
+		comment: "Fix R/L boundaries. Labels are ignored."
 		comment: "Flags: " + flags$
 	clicked = endPause: "Stop", "Skip", "Save", 3
 	if clicked = 3

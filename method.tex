@@ -19,7 +19,7 @@
 \section*{Overview}
 Each sentence $s$ has two model talker recordings, v1 and v2, which differ in one or more vowels or liaisons. A participant reads the sentence (\emph{before}), hears one version $h$, and reads it again (\emph{after}). Priming is measured as movement of the participant's $F_1$ and $F_2$ toward the heard model token, for every vowel token, grouped by lexical phoneme. No claim is made about which phoneme category a produced vowel belongs to. Liaison stays a categorical junction measure, scored by an automatic detector.
 
-Main analysis: \texttt{analyse\_vowels.py} (Sections~\ref{sec:tokens}--\ref{sec:stats}). Liaison: \texttt{liaison/} (Section~\ref{sec:liaison}). \texttt{analyse\_priming.py} gives the DTW alignment used by the liaison cost and a continuous position on the model contrast for hand-marked sites (Section~\ref{sec:sites}).
+Main analysis: \texttt{analyse\_vowels.py} (Sections~\ref{sec:tokens}--\ref{sec:stats}). Liaison: \texttt{liaison/} (Section~\ref{sec:liaison}). \texttt{analyse\_priming.py} gives the DTW site projection used by the liaison cost (D4) and for boundary checks (Section~\ref{sec:sites}).
 
 \section{Vowel tokens and lexical labels}\label{sec:tokens}
 
@@ -90,9 +90,10 @@ over $N = 20\,000$ random sign patterns ($2^n$ exact patterns when $n \le 16$, a
 
 D2 is the most accurate on the model talker, so \texttt{liaison\_detected} = D2. D1 and D4 are kept as cross-checks. Before vs after is tested by an exact sign-flip test on the per-junction change.
 
-\section{Site projection and contrast position (\texttt{analyse\_priming.py})}\label{sec:sites}
+\section{Site projection (\texttt{analyse\_priming.py})}\label{sec:sites}
 
-\subsection*{Locating the sites in the participant recording}
+Model talker TextGrids carry \texttt{R} (reference vowel) and \texttt{L} (liaison junction) sites; vowel-variant sites were removed, since every vowel is a lexicon token (Section~\ref{sec:tokens}). \texttt{R} sites set the formant ceiling shown during manual boundary checks.
+
 \paragraph{Features.} Praat computes 12 MFCCs ($c_1\ldots c_{12}$; $c_0$ is dropped) with a 15\,ms window every 10\,ms. Their deltas (\texttt{numpy.gradient} over time) are appended, giving a 24-dimensional vector $\mathbf{x}_t$ for each frame.
 
 \paragraph{Silence trimming.} A frame counts as speech if its Praat intensity $I_t$ satisfies $I_t > \max_t I_t - 35\,\mathrm{dB}$. The span from the first to the last speech frame is kept, widened by 50\,ms on each side so that a quiet onset (a voiceless fricative, a released stop) is not clipped. Inside the span, any run of non-speech frames of 250\,ms or more is removed, apart from 50\,ms at each edge, so hesitation pauses do not have to be absorbed by the warping. Only the kept frames are aligned.
@@ -113,31 +114,8 @@ $D(i,j)$ is only computed inside a Sakoe--Chiba band around the diagonal, of hal
 \[
 \left[\tfrac12\bigl(f_h(a^h) + f_o(a^o)\bigr),\ \tfrac12\bigl(f_h(b^h) + f_o(b^o)\bigr)\right].
 \]
-An earlier version projected from the heard version only. The interval then fell where the participant's audio looked most like the heard recording, so even participants who never imitated were measured as closer to the heard version (Section~\ref{sec:valid}). Averaging both projections makes the two versions play the same role. The intervals go to \texttt{.auto.TextGrid} for manual checking; a hand-corrected \texttt{.TextGrid} replaces them. A file whose $\bar c$ (the mean over both alignments) exceeds the corpus median by more than $4\times1.4826\,\mathrm{MAD}$ is flagged (\texttt{check\_alignment}): this usually means a restart, a long hesitation or a misplaced projection.
+An earlier version projected from the heard version only. The interval then fell where the participant's audio looked most like the heard recording, so even participants who never imitated were measured as closer to the heard version by the since-removed contrast-position measure (Section~\ref{sec:valid}). Averaging both projections makes the two versions play the same role. The intervals go to \texttt{.auto.TextGrid} for manual checking; a hand-corrected \texttt{.TextGrid} replaces them. A file whose $\bar c$ (the mean over both alignments) exceeds the corpus median by more than $4\times1.4826\,\mathrm{MAD}$ is flagged (\texttt{check\_alignment}): this usually means a restart, a long hesitation or a misplaced projection.
 
-
-\subsection*{Placing a site on the model contrast}
-
-\paragraph{WavLM features (\texttt{-{}-metric vector}).} Vowels are compared in hidden layer 24 of WavLM-large, a self-supervised speech model (\texttt{microsoft/wavlm-large}): one 20\,ms frame $\mathbf{h}_t$ per step. Each recording gets the same per-utterance mean/variance normalization as the MFCCs, then $\hat{\mathbf{h}}_t = \tilde{\mathbf{h}}_t/\lVert\tilde{\mathbf{h}}_t\rVert$ (cosine geometry). The frames inside each vowel interval $I$ are mean-pooled, $\bar{\mathbf{h}} = \frac{1}{|I|}\sum_{t\in I}\hat{\mathbf{h}}_t$. Alignment stays on MFCCs, because the 20\,ms hop placed boundaries less precisely.
-
-\paragraph{Formants (\texttt{-{}-metric formant}).} Praat Burg, 5 formants below a per-speaker ceiling chosen from reference (\texttt{R}) vowels after Escudero et al.\ (2009), central half of the site, Lobanov-normalized over the \texttt{R} words shared by participant and model talker. This path predates the lexical-token analysis and is kept for DTW sites only.
-
-\paragraph{Pooled contrast.} Both metrics use the same geometry. Let $\mathbf{g}$ be a token's features: $\bar{\mathbf{h}}$ for WavLM, $(z_1,z_2)$ for formants. For each vowel pair $\{a,b\}$ (e.g.\ \textipa{/e/--/E/}), the model talker's differences are pooled over the $K$ sites that contrast it, following Choi et al.\ (2026), who show that S3M representations encode phonological contrasts as roughly linear, shared directions:
-\[
-\boldsymbol\delta_k = \mathbf{g}^{T,a}_k - \mathbf{g}^{T,b}_k, \qquad
-\mathbf{u}_{ab} = \frac{\bar{\boldsymbol\delta}}{\lVert\bar{\boldsymbol\delta}\rVert}, \qquad
-\Delta_{ab} = \frac{1}{K}\sum_k \boldsymbol\delta_k\cdot\mathbf{u}_{ab}.
-\]
-$\Delta_{ab}$ is the typical size of the contrast. The direction replaces the earlier fixed weight $\lambda=0.5$ on $F_2$: the model talker's own contrasts decide how much each dimension counts. With $K=1$ the direction is just that sentence's own difference, and the script warns.
-
-\paragraph{Position.} With $\mathbf{m}_k = (\mathbf{g}^{T,h}_k + \mathbf{g}^{T,o}_k)/2$ the site's model talker midpoint and $s=+1$ if the heard value is $a$ ($-1$ otherwise),
-\[
-x = s\,(\mathbf{g}^S - \mathbf{m}_k)\cdot\mathbf{u}_{ab}, \qquad
-\text{position} = \tfrac12 + \frac{x}{\Delta_{ab}}.
-\]
-Position 1 is a typical heard-version token and 0 a typical other-version token, in units of the model talker's pooled contrast. It stays continuous: no category is assigned. \texttt{formant\_off\_axis} $= \lVert(\mathbf{g}^S-\mathbf{m}_k) - x s\,\mathbf{u}_{ab}\rVert/\Delta_{ab}$ is the distance from the contrast line.
-
-\paragraph{Permutation test.} For each participant $j$ who heard both versions, $D_j = \overline{\text{pos}}_{j,\,\text{heard }R} - \overline{\text{pos}}_{j,\,\text{heard other}}$, with position oriented toward each site's alphabetically first version $R$, and $T = \frac1J\sum_j D_j$. Condition labels are shuffled within each participant; $p = (\#\{|T^*| \ge |T|\}+1)/(10^4+1)$.
 
 \section{Validation}\label{sec:valid}
 
@@ -145,7 +123,7 @@ Position 1 is a typical heard-version token and 0 a typical other-version token,
 
 \paragraph{Liaison detector.} Section~\ref{sec:liaison}: D2 86\% on model talker junctions (z 12/14, t 10/12, p 2/2 correct), D1 64\%; second model talker D2 8/16, D1 9/16, truth unverified (its v1 and v2 decode alike at several junctions).
 
-\paragraph{Projection from both versions.} On the synthetic TTS corpus (6 sentences, 10 vowel sites, 4 fake participants: two imitate the heard version, two always produce the same vowel), projecting sites from the heard version alone placed the interval where the participant looked most like the heard recording, so non-imitators also looked primed (group test $p = 0.004$ WavLM, $p = 0.0001$ formants, under the categorical model since removed). Averaging both projections removed it ($p = 0.27$, $1.00$).
+\paragraph{Projection from both versions.} On the synthetic TTS corpus (6 sentences, 10 vowel sites, 4 fake participants: two imitate the heard version, two always produce the same vowel), projecting sites from the heard version alone placed the interval where the participant looked most like the heard recording, so non-imitators also looked primed (group test $p = 0.004$ WavLM, $p = 0.0001$ formants, under a contrast-position measure and categorical model both since removed). Averaging both projections removed it ($p = 0.27$, $1.00$).
 
 Pause removal was checked by inserting 400\,ms of silence into 12 participant files. Projected site onsets moved by 33\,ms on average (70\,ms in the worst file) with pause removal, and by 39\,ms (99\,ms) without it.
 

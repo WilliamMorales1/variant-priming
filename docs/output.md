@@ -45,33 +45,22 @@ Words where the lexical vowel sequence differs from MFA's phones (e.g. `un` œ̃
 | `d2_path` | greedy CTC phones in the window |
 | `liaison_detected` | `+` / `-` from D2 |
 
-## `analyse_priming.py`: site projection and contrast position
+## `analyse_priming.py`: site projection
 
-### Placing a vowel site
-
-Each participant `V` site is placed along the model talker's contrast direction for its vowel pair. The direction is the model talker's mean A − B difference, averaged over all sites with the same vowel pair. The position is measured from the site's model talker midpoint in units of the pooled contrast size: 0 = other-version token, 1 = heard-version token. Position is continuous; it is not turned into a category.
-
-- `--metric vector` (default): layer 24 of WavLM-large, frames unit-normalized and mean-pooled over the site (after Choi et al. 2026).
-- `--metric formant`: F1/F2 (Praat Burg, central 50% of the vowel), Lobanov-normalized from `R` tokens.
+Projects the model talker's `R` and `L` sites onto each participant file by MFCC DTW, averaged over both model versions. Writes `participants/<name>.auto.TextGrid` for review. No vowel measure: vowel movement is `analyse_vowels.py`.
 
 ### `results/sites.csv`
 
-One row per participant × vowel site.
+One row per participant × projected site.
 
 | column | meaning |
 |---|---|
+| `site`, `value_heard` | site id and label in the heard model version |
 | `start`, `end`, `duration` | site interval in the participant file (s) |
 | `textgrid` | `auto` (projected) or `manual` (hand-corrected boundaries) |
 | `align_cost`, `check_alignment` | mean DTW cost; flagged when above the corpus median + 4 scaled MAD (restart, hesitation, bad projection) |
-| `ceiling` | formant ceiling used for that speaker |
-| `F1`, `F2`, `F1_heard`, … `F2_other` | Hz, participant and both model versions |
-| `z1`, `z2` | participant Lobanov z-scores |
-| `position`, `formant_position`, `vector_position` | 0 = other-version token, 1 = heard-version token (`vector_*` empty with `--metric formant`) |
-| `formant_off_axis` | distance from the contrast line (same units) |
-
-### `results/model.txt`
-
-Within-participant permutation test (10,000 shuffles of the heard version inside each participant) on `position`, oriented toward each site's alphabetically first version, plus each participant's difference. Needs participants who heard both versions.
+| `ceiling` | formant ceiling chosen from `R` sites for that speaker |
+| `F1`, `F2` | Hz at that ceiling, `R` sites only (boundary check) |
 
 ## Limits
 

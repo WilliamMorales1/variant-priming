@@ -16,6 +16,5 @@ jobs:
           activate-environment: variant-priming
       - run: ruff check . && ruff format --check .
         shell: bash -el {0}
-      # Tests use --metric formant only, so no WavLM download.
       - run: pytest
         shell: bash -el {0}

@@ -10,7 +10,7 @@ c = Path(sys.argv[1])
 for sub, dest in (("model", c / "model"), ("participants", c / "gt")):
     dest.mkdir(exist_ok=True)
     for wav in sorted((c / "chunked" / sub).glob("*.wav")):
-        src, dst = ap.Recording(wav, None), ap.Recording(c / sub / wav.name, None)
+        src, dst = ap.Recording(wav), ap.Recording(c / sub / wav.name)
         sites = ap.read_sites(wav.with_suffix(".TextGrid"))
         out, _ = ap.project_sites(src, sites, dst)
         for k in out:

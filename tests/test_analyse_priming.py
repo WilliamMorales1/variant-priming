@@ -1,6 +1,7 @@
 import math
 
 import numpy as np
+import pandas as pd
 import parselmouth
 import pytest
 from parselmouth.praat import call
@@ -32,10 +33,10 @@ def utterance(labels, scale=1.0, f0=120):
     return parselmouth.Sound(np.concatenate(parts), RATE), spans
 
 
-# Sentence: (site ids, version A vowels, version B vowels).
+# Sentence: (site ids, version A vowels, version B vowels); unlabelled vowels differ between versions.
 SENTENCES = {
-    "S01": (["R1", "V1", "R2"], ["a", "e", "i"], ["a", "E", "i"]),
-    "S02": (["R1", "V1", "R2", "R3"], ["i", "E", "a", "u"], ["i", "e", "a", "u"]),
+    "S01": (["R1", "", "R2"], ["a", "e", "i"], ["a", "E", "i"]),
+    "S02": (["R1", "", "R2", "R3"], ["i", "E", "a", "u"], ["i", "e", "a", "u"]),
 }
 
 
@@ -48,47 +49,44 @@ def corpus(tmp_path_factory):
         for version, labels in (("A", va), ("B", vb)):
             snd, spans = utterance(labels)
             snd.save(str(root / "model" / f"{sentence}_{version}.wav"), "WAV")
-            sites = {k: {"value": lab, "start": s, "end": e} for k, lab, (s, e) in zip(ids, labels, spans)}
+            sites = {k: {"value": lab, "start": s, "end": e} for k, lab, (s, e) in zip(ids, labels, spans) if k}
             ap.write_sites(root / "model" / f"{sentence}_{version}.TextGrid", snd.duration, sites)
             # P01 imitates the version heard; P02 always says [e].
             snd, _ = utterance(labels, scale=1.12, f0=200)
             snd.save(str(root / "participants" / f"P01_{sentence}_{version}.wav"), "WAV")
-            fixed = [lab if k[0] == "R" else "e" for k, lab in zip(ids, labels)]
+            fixed = [lab if k else "e" for k, lab in zip(ids, labels)]
             snd, _ = utterance(fixed, scale=1.08, f0=180)
             snd.save(str(root / "participants" / f"P02_{sentence}_{version}.wav"), "WAV")
     return root
 
 
-def test_end_to_end_formant(corpus, tmp_path):
-    ap.analyse(corpus, tmp_path, "formant")
-    rows = ap.pd.read_csv(tmp_path / "sites.csv")
-    assert len(rows) == 8
+def test_end_to_end_projection(corpus, tmp_path):
+    ap.analyse(corpus, tmp_path)
+    rows = pd.read_csv(tmp_path / "sites.csv")
+    assert len(rows) == 2 * 2 * (2 + 3)  # participants x heard versions x R sites (S01 + S02)
     assert (rows["duration"] > 0.1).all()
-    imitator, fixed = rows[rows.participant == "P01"], rows[rows.participant == "P02"]
-    assert (imitator.position > 0.5).all()
-    assert ((fixed.position > 0.5) == (fixed.value_heard == "e")).all()
-    assert not {"value_estimated", "matches_heard", "uncertain"} & set(rows.columns)
+    assert not {"position", "value_estimated", "matches_heard", "value_coded"} & set(rows.columns)
+    # Projected R vowels keep their quality: F2 of [i] above F2 of [a].
+    by = rows.groupby("value_heard").F2.median()
+    assert by["i"] > by["a"] + 500
     assert (corpus / "participants" / "P01_S01_A.auto.TextGrid").exists()
-    assert "position toward ref" in (tmp_path / "model.txt").read_text()
 
 
 def test_manual_textgrid_overrides_projection(corpus, tmp_path):
     auto = corpus / "participants" / "P02_S01_A.auto.TextGrid"
     manual = corpus / "participants" / "P02_S01_A.TextGrid"
     sites = ap.read_sites(auto)
-    sites["V1"]["value"] = "e"
     ap.write_sites(manual, parselmouth.Sound(str(auto.with_suffix("").with_suffix(".wav"))).duration, sites)
     try:
-        ap.analyse(corpus, tmp_path, "formant")
+        ap.analyse(corpus, tmp_path)
     finally:
         manual.unlink()
-    row = ap.pd.read_csv(tmp_path / "sites.csv").query("participant == 'P02' and sentence == 'S01' and heard == 'A'")
-    assert row.textgrid.item() == "manual"
-    assert "value_coded" not in row.columns
+    row = pd.read_csv(tmp_path / "sites.csv").query("participant == 'P02' and sentence == 'S01' and heard == 'A'")
+    assert (row.textgrid == "manual").all()
 
 
 def test_sites_round_trip(tmp_path):
-    sites = {"V1": {"value": "e", "start": 0.1, "end": 0.2}, "L1": {"value": "z", "start": 0.2, "end": 0.3}}
+    sites = {"R1": {"value": "a", "start": 0.1, "end": 0.2}, "L1": {"value": "z", "start": 0.2, "end": 0.3}}
     ap.write_sites(tmp_path / "x.TextGrid", 1.0, sites)
     back = ap.read_sites(tmp_path / "x.TextGrid")
     assert back.keys() == sites.keys()
@@ -133,19 +131,6 @@ def test_plausible_reference():
     assert ap.plausible_reference("o", 450, 900)  # no range for unknown labels
 
 
-def test_reference_stats_weights_labels_equally():
-    toks = [
-        ("a", ("S1", "R1"), np.array([700.0, 1300.0])),
-        ("i", ("S1", "R2"), np.array([300.0, 2300.0])),
-        ("i", ("S2", "R1"), np.array([300.0, 2300.0])),
-    ]
-    mu, sd = ap.reference_stats(toks)
-    assert mu == pytest.approx([500.0, 1800.0])
-    assert sd == pytest.approx([200.0, 500.0])
-    assert ap.reference_stats(toks[:2]) is None  # fewer than 3 tokens
-    assert ap.reference_stats(toks[1:] + toks[1:]) is None  # one label
-
-
 class FakeRecording:
     """FakeRecording returns formants that agree across tokens only at the true ceiling."""
 
@@ -161,59 +146,3 @@ def test_choose_ceiling_finds_consistent_setting():
     refs = [(FakeRecording((750, 1300), 5000, j), None, "a", ("S", "R1")) for j in (-0.3, 0.0, 0.3)]
     refs += [(FakeRecording((300, 2300), 5000, j), None, "i", ("S", "R2")) for j in (-0.2, 0.2)]
     assert ap.choose_ceiling(refs) == 5000
-
-
-def test_contrast_directions_and_place():
-    feats = {
-        ("S1", "A"): np.array([1.0, 0.0]),
-        ("S1", "B"): np.array([-1.0, 0.0]),
-        ("S2", "A"): np.array([-1.2, 0.1]),
-        ("S2", "B"): np.array([1.2, 0.1]),
-    }
-    values = {"S1": ("e", "E"), "S2": ("E", "e")}
-    talker = {s: {v: (None, {"V1": {"value": values[s][i]}}) for i, v in enumerate("AB")} for s in values}
-    dirs = ap.contrast_directions(talker, lambda s, v, k: feats[(s, v)])
-    u, size = dirs[("E", "e")]
-    assert u == pytest.approx([-1.0, 0.0])
-    assert size == pytest.approx(2.2)
-    fh, fo = feats[("S1", "A")], feats[("S1", "B")]  # heard [e], other [E]
-    assert ap.place(fh, fh, fo, "e", "E", dirs)[0] == pytest.approx(1 / 1.1 * 0.5 + 0.5)
-    assert ap.place(fo, fh, fo, "e", "E", dirs)[0] == pytest.approx(0.5 - 1 / 1.1 * 0.5)
-    pos, off = ap.place(np.array([0.0, 0.5]), fh, fo, "e", "E", dirs)
-    assert pos == pytest.approx(0.5) and off == pytest.approx(0.5 / 2.2)
-    assert math.isnan(ap.place(fh, fh, fo, "o", "O", dirs)[0])
-
-
-def rows_for(participant, imitates, n=6):
-    rows = []
-    for i in range(n):
-        for heard, other in (("A", "B"), ("B", "A")):
-            vh, vo = ("e", "E") if heard == "A" else ("E", "e")
-            rows.append(
-                {
-                    "participant": participant,
-                    "sentence": f"S{i}",
-                    "site": "V1",
-                    "heard": heard,
-                    "other": other,
-                    "value_heard": vh,
-                    "value_other": vo,
-                    "position": 0.9 if imitates else 0.5,
-                }
-            )
-    return rows
-
-
-def test_oriented_codes_against_first_version():
-    r = rows_for("P", True, 1)
-    assert ap.oriented(r[0])["heard"] == 0.5 and ap.oriented(r[0])["pos"] == pytest.approx(0.9)
-    assert ap.oriented(r[1])["heard"] == -0.5 and ap.oriented(r[1])["pos"] == pytest.approx(0.1)
-
-
-def test_position_separates_imitators_from_fixed_producers(tmp_path):
-    rows = [r for p in ("P1", "P2", "P3") for r in rows_for(p, True)] + rows_for("P4", False)
-    text = ap.test_position(rows, tmp_path)
-    diff, p = text.split("heard ref - heard other: ")[1].split()[0:4:3]
-    assert float(diff) == pytest.approx(0.6)
-    assert float(p) < 0.05
-    assert (tmp_path / "model.txt").exists()
