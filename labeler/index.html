@@ -21,7 +21,7 @@ small{color:var(--mut)}
 <div class="row"><label><input type="checkbox" id="dn" checked> Denoised audio</label></div>
 <div id="cards"></div>
 <p><small>1/2 play v1/v2. Checkbox switches between denoised and original audio.<br>
-Per card: L = liaison +, Shift+L = liaison -, V = close-mid +, Shift+V = close-mid -. Keys act on the last played version. Arrows move between pairs.</small></p>
+Per card: L = liaison +, Shift+L = liaison -. Keys act on the last played version. Arrows move between pairs.</small></p>
 <script>
 let dnOK=false,items=[],labels={},pairs=[],i=0,cur=0;
 const $=s=>document.querySelector(s);
@@ -31,13 +31,13 @@ async function init(){
   items=d.items;dnOK=d.has_denoised;if(!dnOK){$('#dn').checked=false;$('#dn').disabled=true;}labels=d.labels;
   const m={};items.forEach(it=>(m[it.sentence]??=[]).push(it));
   pairs=Object.entries(m).sort();
-  const first=pairs.findIndex(([,v])=>v.some(it=>!(labels[it.file]?.liaison&&labels[it.file]?.close_mid_vowel)));
+  const first=pairs.findIndex(([,v])=>v.some(it=>!labels[it.file]?.liaison));
   i=first<0?0:first;render();
 }
 function render(){
   const [sid,vs]=pairs[i];
   $('#h').textContent=sid;
-  const done=pairs.filter(([,v])=>v.every(it=>labels[it.file]?.liaison&&labels[it.file]?.close_mid_vowel)).length;
+  const done=pairs.filter(([,v])=>v.every(it=>labels[it.file]?.liaison)).length;
   $('#prog').textContent=`pair ${i+1}/${pairs.length}, ${done} complete`;
   $('#cards').innerHTML='';
   vs.forEach((it,k)=>{
@@ -45,7 +45,7 @@ function render(){
     const c=document.createElement('div');c.className='card';
     c.innerHTML=`<div><button class="play">&#9654; Play ${it.version}</button></div><div class="txt">${it.text}</div>`;
     c.querySelector('.play').onclick=()=>play(k);
-    for(const [key,name] of [['liaison','Liaison'],['close_mid_vowel','Close-mid vowel']]){
+    for(const [key,name] of [['liaison','Liaison']]){
       const r=document.createElement('div');r.className='row';r.innerHTML=`<b>${name}</b>`;
       for(const v of ['+','-']){
         const b=document.createElement('button');b.textContent=v;
@@ -69,7 +69,6 @@ addEventListener('keydown',e=>{
   if(k==='1')play(0);else if(k==='2')play(1);
   else if(k==='arrowright')go(1);else if(k==='arrowleft')go(-1);
   else if(k==='l'&&f)set(f,'liaison',e.shiftKey?'-':'+');
-  else if(k==='v'&&f)set(f,'close_mid_vowel',e.shiftKey?'-':'+');
 });
 init();
 </script></body></html>
