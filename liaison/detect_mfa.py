@@ -1,7 +1,8 @@
 """D1 liaison detector: MFA aligns with and without the liaison consonant on word 1; the chosen pronunciation is the label.
 
 usage: detect_mfa.py prepare WORK SPEAKER=WAV_DIR ...   (writes WORK/corpus, WORK/liaison.dict)
-       detect_mfa.py read WORK OUT_CSV                   (after: mfa align WORK/corpus WORK/liaison.dict french_mfa WORK/aligned)
+       detect_mfa.py read WORK OUT_CSV                   (after: mfa align WORK/corpus WORK/liaison.dict french_mfa WORK/aligned;
+                                                           Docker wrapper: keep WORK under the current directory)
 """
 
 import csv
@@ -15,14 +16,11 @@ from parselmouth.praat import call
 
 ROOT = Path(__file__).resolve().parent.parent
 BASE = Path.home() / "Documents/MFA/pretrained_models/dictionary/french_mfa.dict"
+sys.path.insert(0, str(ROOT / "stimuli"))
+import transcript
+
 # (word 1, word 2, liaison consonant) per sentence; v2 of the model talker realises all, v1 none.
-JUNCTIONS = {
-    "S01": [("gâteaux", "anglais", "z"), ("sont", "excellents", "t"), ("pas", "encore", "z")],
-    "S02": [("mais", "un", "z"), ("prend", "un", "t")],
-    "S03": [("ont", "attrapé", "t"), ("poissons", "et", "z"), ("peuvent", "aller", "t")],
-    "S04": [("après", "un", "z"), ("sont", "heureux", "t"), ("trop", "impatients", "p")],
-    "S05": [("doit", "une", "t"), ("mais", "il", "z"), ("jamais", "en", "z")],
-}
+JUNCTIONS = {sid: [(a, b, c) for _, a, b, c in js] for sid, js in transcript.junctions().items()}
 
 
 def sentence_of(stem):
@@ -65,15 +63,30 @@ def read(work, out_csv):
         tg = pm.read(str(tg_path))
         names = [call(tg, "Get tier name", i) for i in range(1, call(tg, "Get number of tiers") + 1)]
         wt, pt = names.index("words") + 1, names.index("phones") + 1
-        words = [(call(tg, "Get start time of interval", wt, i), call(tg, "Get end time of interval", wt, i),
-                  call(tg, "Get label of interval", wt, i)) for i in range(1, call(tg, "Get number of intervals", wt) + 1)]
+        words = [
+            (
+                call(tg, "Get start time of interval", wt, i),
+                call(tg, "Get end time of interval", wt, i),
+                call(tg, "Get label of interval", wt, i),
+            )
+            for i in range(1, call(tg, "Get number of intervals", wt) + 1)
+        ]
         words = [w for w in words if w[2]]
-        phones = [(call(tg, "Get start time of interval", pt, j), call(tg, "Get end time of interval", pt, j),
-                   call(tg, "Get label of interval", pt, j)) for j in range(1, call(tg, "Get number of intervals", pt) + 1)]
+        phones = [
+            (
+                call(tg, "Get start time of interval", pt, j),
+                call(tg, "Get end time of interval", pt, j),
+                call(tg, "Get label of interval", pt, j),
+            )
+            for j in range(1, call(tg, "Get number of intervals", pt) + 1)
+        ]
         used = set()
         for w1, w2, c in JUNCTIONS[sid]:
-            k = next(i for i, w in enumerate(words) if w[2] == w1 and i + 1 < len(words) and words[i + 1][2] == w2
-                     and i not in used)
+            k = next(
+                i
+                for i, w in enumerate(words)
+                if w[2] == w1 and i + 1 < len(words) and words[i + 1][2] == w2 and i not in used
+            )
             used.add(k)
             a, b, _ = words[k]
             ph = [p for p in phones if p[0] >= a - 1e-4 and p[1] <= b + 1e-4 and p[2]]
@@ -81,10 +94,18 @@ def read(work, out_csv):
             ph2 = [p for p in phones if p[0] >= a2 - 1e-4 and p[1] <= b2 + 1e-4 and p[2]]
             seg = ph[-1] if ph[-1][2] == c else ph2[0]
             hit = seg[2] == c
-            rows.append({"speaker": tg_path.parent.name, "file": tg_path.stem, "sentence": sid,
-                         "junction": f"{w1}_{w2}", "consonant": c, "d1_detected": int(hit),
-                         "cons_dur_ms": round((seg[1] - seg[0]) * 1000) if hit else 0,
-                         "phones": " ".join(p[2] for p in ph) + " | " + " ".join(p[2] for p in ph2)})
+            rows.append(
+                {
+                    "speaker": tg_path.parent.name,
+                    "file": tg_path.stem,
+                    "sentence": sid,
+                    "junction": f"{w1}_{w2}",
+                    "consonant": c,
+                    "d1_detected": int(hit),
+                    "cons_dur_ms": round((seg[1] - seg[0]) * 1000) if hit else 0,
+                    "phones": " ".join(p[2] for p in ph) + " | " + " ".join(p[2] for p in ph2),
+                }
+            )
     with open(out_csv, "w", newline="") as f:
         wr = csv.DictWriter(f, list(rows[0]))
         wr.writeheader()

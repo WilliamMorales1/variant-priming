@@ -24,7 +24,9 @@ SPLIT = {  # bundle dir -> (results subdir, file prefix)
 
 def write(df, method):
     d = df.file.str.split("/").str[0]
-    df = df.assign(sub=d.map(lambda k: SPLIT[k][0]), file=d.map(lambda k: SPLIT[k][1]) + "/" + df.file.str.split("/").str[1])
+    df = df.assign(
+        sub=d.map(lambda k: SPLIT[k][0]), file=d.map(lambda k: SPLIT[k][1]) + "/" + df.file.str.split("/").str[1]
+    )
     for sub, g in df.groupby("sub"):
         p = R / sub / f"{method}.csv"
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -44,8 +46,21 @@ def m7(toks):
             a = tr[(tr[:, 0] >= lo - 0.005) & (tr[:, 0] <= hi + 0.005), 1:4]
             med = np.median(a, axis=0) if len(a) else np.full(3, np.nan)
             jit = np.median(np.abs(np.diff(a[:, 1]))) if len(a) > 1 else np.nan
-            rows.append({"file": f"{d}/{stem}", "word": r.word, "phone": r.phone, "t0": r.t0, "t1": r.t1, "config": "heatmap",
-                             "F1": med[0], "F2": med[1], "F3": med[2], "jit2": jit, "nfr": len(a)})
+            rows.append(
+                {
+                    "file": f"{d}/{stem}",
+                    "word": r.word,
+                    "phone": r.phone,
+                    "t0": r.t0,
+                    "t1": r.t1,
+                    "config": "heatmap",
+                    "F1": med[0],
+                    "F2": med[1],
+                    "F3": med[2],
+                    "jit2": jit,
+                    "nfr": len(a),
+                }
+            )
     return pd.DataFrame(rows)
 
 

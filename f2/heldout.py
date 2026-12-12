@@ -37,7 +37,13 @@ for v in sorted(d.voice.unique()):
         f"| {v} | {' '.join(tr)} | {te.e.median():.0f} | {te[~te.nasal].e.median():.0f} | {(te.e.fillna(1e9) > 300).mean():.2f} |"
     )
 top = d.groupby(["audio", "method", "config"]).e.median().nsmallest(4).index
-print("\n| candidate | " + " | ".join(sorted(d.voice.unique())) + " | gross > 300 Hz |\n|---" * 1 + "|---" * (d.voice.nunique() + 1) + "|")
+print(
+    "\n| candidate | "
+    + " | ".join(sorted(d.voice.unique()))
+    + " | gross > 300 Hz |\n|---" * 1
+    + "|---" * (d.voice.nunique() + 1)
+    + "|"
+)
 for k in top:
     t = d[(d.audio == k[0]) & (d.method == k[1]) & (d.config == k[2])]
     pv = t.groupby("voice").e.median().round(0).astype(int)

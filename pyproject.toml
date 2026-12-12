@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=2.0",
     "pandas>=2.0",
     "praat-parselmouth>=0.4.3",
+    "tabulate",
     "torch>=2.6",
     "transformers>=4.40",
 ]
@@ -23,6 +24,17 @@ dev = ["pytest>=8", "ruff>=0.6"]
 # The script runs from the repo, nothing to install; the empty package only lets pip pull the dependencies.
 [tool.setuptools]
 packages = []
+
+[tool.uv]
+package = false
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
